@@ -4,7 +4,11 @@ This is the implementation reference for the general processor we want to derive
 
 ## §0 Purpose [D]
 
-**Discover reusable ways to process a stream of BPE tokens, then compile those operations into a transformer that can carry a pattern forward in a new context.** The stream may contain no identifiable subject, sentence, word boundary or recurring theme. Whitman's verse is our working corpus. The processor gets token occurrences in order.
+**Discover reusable operations over whole words, then compile them into a transformer that can carry a pattern forward in a new context.** Whitman's verse supplies the corpus. The processor receives one ID per word in order. It gets no punctuation, verse breaks, grammatical labels or named themes.
+
+**Working unit [D].** We supply word boundaries so we can study how meaning carries across words. A word may have several senses. Several words may express one idea. Discovering which occurrences belong together remains part of the problem.
+
+**Stream BPE is deferred [D].** Resume byte-pair encoding over the stream when we have a transformation that groups fragments into semantic wholes. The test is whether those wholes preserve distinctions that affect continuations in unfamiliar contexts. Recovering spelling alone would leave that question open.
 
 **Central research question [D].** How small a set of transformations can we derive from the corpus and compose to handle unfamiliar passages? The test is whether the same operations still work when the tokens, the order of operations and the required consequences change.
 
@@ -23,15 +27,15 @@ This is the implementation reference for the general processor we want to derive
 
 **Tie-break [P].** Prefer the order above. A gain on one named task does not justify requiring its labels throughout the processor. Retain a simple direct calculation as a reference when judging a compressed one.
 
-**Outside the core [D].** No required parts of speech, named participants, predefined themes, privileged language, fixed verse form or exact reproduction of the source. A client may decode text or impose a spelling constraint. A study may supply labels to isolate a mechanism. Report both separately.
+**Outside the core [D].** No required parts of speech, named participants, predefined themes, privileged language, fixed verse form or exact reproduction of the source. A client renders the output as space-separated words. A study may supply labels to isolate a mechanism. Report both separately.
 
 ### The processing chain
 
-**Build once.** Separate construction streams from evaluation → fit the BPE codec → encode occurrences → count relations → construct the embedding space → factor attention scores → compile value writes and feed-forward updates → run the loop on construction prefixes → solve for later queries, keys and the decoder → freeze the build.
+**Build once.** Separate construction streams from evaluation → freeze the whole-word vocabulary → encode occurrences → count relations → construct the embedding space → factor attention scores → compile value writes and feed-forward updates → run the loop on construction prefixes → solve for later queries, keys and the decoder → freeze the build.
 
 **Repeat for every emitted ID.** Encode the available prefix → derive occurrence states and traces → attend, write and transform → read the updated states again → score possible continuations and copy sources → apply any client constraints → select one ID → update the prefix. Decode text at the client boundary.
 
-The [reference implementation](../agi2/poyaysis/ex97/NOTES.md) supplies concrete operations for this chain. The search for generators asks which of them can be derived, combined or removed. The stages themselves are not a proposed minimal generating set.
+[Ex98](../agi2/poyaysis/ex98/wordspace.py) supplies the word inventory and semantic-space experiment. [Ex97](../agi2/poyaysis/ex97/NOTES.md) supplies the earlier transformer design. The whole-word compiler described here combines those ideas as a research target. The search for generators asks which operations can be derived, combined or removed.
 
 ## §1 Entities
 
@@ -72,7 +76,7 @@ The field names below describe logical state. **[P]** applies to the proposed st
 | span | (StreamId, start, stop) | A nonempty half-open interval of occurrences |
 | components | Ordered sequence of spans | Optional address for a pattern with gaps |
 
-Two occurrences of the same ID are distinct. A single occurrence is a valid span. Spans may overlap, nest or cross a boundary that a reader would call a word. A span is an address we can try. It need not be a meaningful unit.
+Two occurrences of the same ID are distinct. A single occurrence is a valid span. Spans may overlap, nest or include several complete words. A span is an address we can try. It need not be a meaningful unit.
 
 ### Evidence [P]
 
@@ -172,12 +176,12 @@ Distinct occurrences can have identical keys and different values. Keep that amb
 
 | Field | Type | Meaning |
 |---|---|---|
-| alphabet | Set of input symbols | Starting units for byte-pair encoding (BPE) |
-| merges | Ordered list of symbol pairs | Construction-derived replacements applied in rank order |
-| tokens | Bijection between pieces and TokenId | Shared identity across embeddings, attention, output and decoding |
-| boundaries | Adapter policy | Normalization, reserved IDs, merge limits and rendering conventions |
+| vocabulary | Ordered list of retained words | Rank by frequency in the construction split, breaking ties by first occurrence |
+| tokens | Bijection between retained words and IDs 1–2048 | Same identity in embeddings, attention, copying and readout |
+| unknown | TokenId 0 | Each word outside the vocabulary occupies one position with this shared ID |
+| separator | Single space | Used only to separate words in normalized and rendered text |
 
-The text adapter knows how the pieces are spelled. An ID-only experiment supplies its own vocabulary and bypasses this adapter.
+The adapter owns spelling. The processor receives no space tokens. A copied unknown ID carries no evidence that two rare words have the same spelling or meaning.
 
 ### Compiler workspace [P]
 
@@ -324,9 +328,11 @@ with local context h, retrieved evidence e and declared smoothing. Nothing requi
 
 #### Build the token inventory
 
-[The codec](../agi2/poyaysis/ex97/corpus.py) separates poems before fitting. The verse adapter strips editorial material, normalizes case and punctuation, joins wrapped lines and preserves verse breaks. It fits BPE on the construction words with their frequencies. Starting with the alphabet and end markers, the trainer repeatedly merges frequent adjacent pieces within a word. The frozen merge order encodes both construction and evaluation text. A start ID, newline ID, punctuation and unknown marker have reserved entries.
+Separate poems before counting words. Remove editorial material, lowercase the verse and normalize runs of whitespace and line breaks to one space. Treat punctuation between words as a boundary so adjacent words cannot fuse. Drop punctuation from the normalized text. Split on spaces and discard empty fields. For example, `Ocean, beach!\nField.` gives `ocean beach field` and exactly three IDs.
 
-A spelling boundary is evidence supplied by this adapter. The processor can receive a stream that has no such marker. Changing the token inventory requires rebuilding every table indexed by those IDs.
+Keep the 2,048 most frequent construction words plus one shared placeholder. Freeze the map for evaluation and generation. Replace each excluded occurrence separately so token distances survive. Keep poem boundaries outside the stream and reset context between poems. Rebuild all ID-indexed tables when the inventory changes.
+
+[Ex98](../agi2/poyaysis/ex98/NOTES.md) motivates this simplification. It retained internal apostrophes in spellings. For the punctuation-free target, remove an internal apostrophe without splitting the word. Recount the vocabulary after normalization. Results varied by context window and probe. Whole words let us control for fragmentation while we study semantic transfer.
 
 #### Build the semantic space
 
@@ -396,7 +402,7 @@ The gains come from FF_POS and FF_NEG. Both signs matter. Unequal magnitudes let
 
 [The loop](../agi2/poyaysis/ex97/model.py) combines the vocabulary projection and log prior with topical similarity, directional continuation, retrieved transition differences and the bridge vote. It restores the total vocabulary mass before mixing with the copy channel. The pointer compares a query with split keys carrying the previous and current source states. Its distribution over source positions and the total mass assigned to copying are separate quantities.
 
-[The text client](../agi2/poyaysis/ex97/lexical.py) masks illegal spellings in both channels, collects repeated copy positions under the same ID, and applies any enabled role or experience intervention. It samples, appends the chosen ID and repeats until the requested length and a complete spelling are reached. The raw stream path can bypass the text restrictions. Measure the effects of each intervention separately from the core.
+Accumulate copy contributions for each ID and combine them with the vocabulary scores. Each selected ID advances the stream by one word position. The client renders successive entries separated by one space. No spelling completion step is needed. Measure any role or experience intervention separately from the core.
 
 ## §4 Rules
 
@@ -577,10 +583,11 @@ score recovery of the requested distinction separately from path survival
 
 *Serves:* G-1, G-2
 ```text
-partition independent sources before learning merges
-normalize and segment under the declared adapter policy
-fit the alphabet and merge order on construction material
-freeze the token map and encode every split with that map
+partition poems before counting words
+normalize to lowercase words separated by single spaces
+rank construction words by decreasing count, then first occurrence
+assign IDs 1 through 2048 and reserve 0 for all remaining words
+freeze the map and encode one ID per word in every split
 verify that the loaded lexical inventory agrees with the embedding IDs
 ```
 
@@ -637,7 +644,7 @@ freeze the readout, prior, continuation keys and auxiliary tables
 project the final state and add the vocabulary prior
 add the auxiliary votes and restore the original log-sum-exp
 score pointer sources with split keys and causal eligibility
-apply any declared spelling mask to both channels
+use the same whole-word inventory for both channels
 mix by copy mass and sum all source votes with the same token ID
 apply declared client interventions and pass the distribution to R-9
 ```
@@ -650,11 +657,12 @@ The compiler receives construction streams. The generator sees frozen parameters
 
 ## §6 Numbers [T]
 
-*Serves:* G-4. These are the reference settings for comparisons with [Whitman](../agi2/poyaysis/ex97/NOTES.md). The named entries without code constants are documentation labels for the corresponding settings.
+*Serves:* G-4. Vocabulary settings follow ex98. Other values are starting points from [ex97](../agi2/poyaysis/ex97/NOTES.md). Count every offset, window and draw in word positions, including unknown occurrences. Recheck these ranges because the same number of words spans more text than the earlier pieces.
 
 | Name | Value | Unit or meaning |
 |---|---:|---|
-| V | 2048 | BPE IDs in the reference vocabulary |
+| WORD_LIMIT | 2048 | Retained construction words |
+| V | 2049 | Retained words plus the shared unknown ID |
 | D | 128 | Residual coordinates |
 | HEAD_WIDTH | 64 | Query and key coordinates |
 | SHORT | 2 | Maximum suffix length in tokens |
@@ -675,7 +683,7 @@ The compiler receives construction streams. The generator sees frozen parameters
 | FF_POS | 0.2 | Positive activation gain |
 | FF_NEG | −0.05 | Negative detector gain |
 | RIDGE | 10 | Diagonal regularization in message, address and readout solves |
-| DRAW_LENGTH | 96 | Requested BPE tokens per reference draw |
+| DRAW_LENGTH | 96 | Requested word positions per draw |
 
 ## §7 Interface [P]
 
@@ -716,7 +724,7 @@ A researcher supplies a stream, declares the relation to test and compares a dir
 | A later token leaks into a query | Change the unseen suffix while holding the prefix fixed | R-8 |
 | The read follows position | Swap bindings and vary order independently | R-4, R-12 |
 | A constant representation commutes perfectly | Require recovery of the retained distinction | R-10 |
-| A spelling mask or a forced choice earns semantic credit | Report raw scores and client interventions separately | R-9, R-11 |
+| A forced choice earns semantic credit | Report raw scores and client interventions separately | R-9, R-11 |
 | Evaluation text influences the vocabulary | Freeze the codec before encoding evaluation text | R-16 |
 | An updated row leaves stale factors | Recompute affected marginals and compare with a batch reference | R-17, R-18 |
 | Correct addresses conceal a wrong write | Check residual updates, later addresses and decoded scores separately | R-19, R-20, R-21 |
@@ -732,3 +740,4 @@ A researcher supplies a stream, declares the relation to test and compares a dir
 - **Q-4 [P]** Which operation should establish generality first? Start with a change of context that reverses a continuation preference while the local ending stays identical. Compare against an equally frequent irrelevant change. Use witness exchange as one human-readable instance.
 - **Q-5 [P]** What counts as a primitive? Compare fixed state updates with parameterized families. Start with fixed updates under a common representation and budget. Charge every independently stored parameter and every selector instruction.
 - **Q-6 [P]** Does marginal correction improve retrieval of reusable transformations? Compare log counts, signed PMI and positive PMI under R-18. Start with a batch reference and require incremental agreement before interpreting differences in the generated text.
+- **Q-7 [P]** What transformation could group stream BPE fragments into a semantic whole? Compare grouped spans against whole words and simple fragment sums on held-out continuation contrasts. Include fragments shared by unrelated words and report whether changing the fragmentation changes the decision.
