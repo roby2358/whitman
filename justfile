@@ -37,3 +37,6 @@ relations:
 
 joint:
     uv run --locked python -m experiments.relations.joint.study {{corpus}}
+
+span-memory:
+    uv run --locked python -m experiments.span_memory.study {{corpus}}
