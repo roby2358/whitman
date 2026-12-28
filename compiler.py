@@ -115,10 +115,25 @@ def successor_tables(rows, n):
 
 
 def build(path):
-    from model import Model, allocations
-
     train, test = split(path)
     calibration, train = train[: len(test)], train[len(test) :]
+    bank = compile_rows(
+        train, calibration, hashlib.sha256(path.read_bytes()).hexdigest()
+    )
+    np.savez(MODEL, **bank)
+    print(
+        len(train),
+        "construction poems,",
+        len(test),
+        "held out,",
+        len(bank["terms"]) - 1,
+        "words",
+    )
+
+
+def compile_rows(train, calibration, digest):
+    from model import Model, allocations
+
     freq = Counter(w for row in train for w in row)
     terms = ["<unk>"] + [w for w, _ in freq.most_common(2048)]
     n = len(terms)
@@ -133,7 +148,7 @@ def build(path):
     bank = {
         "pairs": pairs,
         "triples": triples,
-        "digest": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "digest": digest,
         "terms": np.array(terms),
         "prior": p,
         "embedding": e,
@@ -143,8 +158,7 @@ def build(path):
     }
     bank["weights"] = allocations(Model(bank), encode(calibration, terms))
     print(len(calibration), "calibration poems, allocations", bank["weights"])
-    np.savez(MODEL, **bank)
-    print(len(rows), "construction poems,", len(test), "held out,", n - 1, "words")
+    return bank
 
 
 if __name__ == "__main__":

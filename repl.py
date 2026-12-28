@@ -33,10 +33,10 @@ def inspect(model, prompt):
         print(f"+ {name:9}", ", ".join(top) or "abstains")
 
 
-def chat():
-    if not MODEL.exists():
+def chat(path):
+    if not path.exists():
         raise SystemExit("Run just build first.")
-    with np.load(MODEL) as bank:
+    with np.load(path) as bank:
         model = Model(bank)
     seed, length = 97, 48
     print("+ Whitman ·", HELP)
@@ -69,4 +69,4 @@ def chat():
 
 
 if __name__ == "__main__":
-    chat()
+    chat(MODEL)

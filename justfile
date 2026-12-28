@@ -22,3 +22,12 @@ invention-samples:
 
 analogy step:
     uv run --locked python -m experiments.analogy.study {{corpus}} {{step}}
+
+grounding:
+    uv run --locked python -m experiments.grounding.run {{corpus}}
+
+grounding-repl:
+    uv run --locked python -c 'from repl import chat; from experiments.grounding.parts import BUILD; chat(BUILD / "weights.npz")'
+
+grounding-heads:
+    uv run --locked python -m experiments.grounding.heads {{corpus}}

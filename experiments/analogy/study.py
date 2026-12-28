@@ -94,7 +94,7 @@ class Study:
                 break
 
 
-def probes(study, steps):
+def probe_details(study, steps):
     rows = (ROOT / "probes.txt").read_text().splitlines()
     names = study.model.index
     wins = {i: [] for i in steps}
@@ -135,8 +135,6 @@ def probes(study, steps):
                     for i, p in study.distributions(x, steps):
                         wins[i][-1] += int(p[good] > p[bad])
                         hits[i] += int((p > p[good]).sum() < 32)
-    if 9 in steps:
-        (ROOT / "diagnostics.json").write_text(json.dumps(diagnostics, indent=2) + "\n")
     return {
         i: {
             "wins": sum(wins[i]),
@@ -145,7 +143,14 @@ def probes(study, steps):
             "families": wins[i],
         }
         for i in steps
-    }
+    }, diagnostics
+
+
+def probes(study, steps):
+    results, diagnostics = probe_details(study, steps)
+    if 9 in steps:
+        (ROOT / "diagnostics.json").write_text(json.dumps(diagnostics, indent=2) + "\n")
+    return results
 
 
 def run(path, mode):
