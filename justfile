@@ -19,3 +19,6 @@ invention step:
 
 invention-samples:
     uv run --locked python -m experiments.invention.samples {{corpus}}
+
+analogy step:
+    uv run --locked python -m experiments.analogy.study {{corpus}} {{step}}
