@@ -31,11 +31,25 @@ This is the implementation reference for the general processor we want to derive
 
 ### The processing chain
 
-**Build once.** Separate construction streams from evaluation → freeze the whole-word vocabulary → encode occurrences → count relations → construct the embedding space → factor attention scores → compile value writes and feed-forward updates → run the loop on construction prefixes → solve for later queries, keys and the decoder → freeze the build.
+**Build once.** Split independent streams → freeze the whole-word vocabulary → count declared relationships → factor their score matrices → derive a common embedding from the factors → calculate readouts in that space → estimate continuation profiles on construction prefixes → freeze the build. Charge any retained lookup memory to the build. A recurrent variant also needs value writes, feed-forward maps and later addresses.
 
-**Repeat for every emitted ID.** Encode the available prefix → derive occurrence states and traces → attend, write and transform → read the updated states again → score possible continuations and copy sources → apply any client constraints → select one ID → update the prefix. Decode text at the client boundary.
+**Repeat for every emitted ID.** Read the prefix → align forecasts on the next position → retrieve earlier occurrences → follow supported links if requested → allocate influence to the reads → propose alternatives → evaluate each tentative extension → combine evidence → apply client constraints → select one ID. Only the chosen extension updates the prefix, bindings and running sums. Decode at the client boundary.
 
-[Ex98](../agi2/poyaysis/ex98/wordspace.py) supplies the word inventory and semantic-space experiment. [Ex97](../agi2/poyaysis/ex97/NOTES.md) supplies the earlier transformer design. The whole-word compiler described here combines those ideas as a research target. The search for generators asks which operations can be derived, combined or removed.
+### What the experiments changed
+
+**The next question is how the prefix tells the processor which relationship should control the next word.** A processor can recover the topic and join a phrase smoothly while giving the consequence to the wrong participant. Use opaque IDs for this question. A participant can be any recurring element of a relation. A name is only one example.
+
+| Evidence from the sibling research project | Consequence for Whitman |
+|---|---|
+| [Ex106 and the rank sweep](../agi2/poyaysis/ex106/ex106e/NOTES.md) recovered some missing links. Ordinary neighborhood cosine did even better. | Keep direct scores, row similarity and low-rank reads separate. Measure which distinctions survive each projection. |
+| [Joint construction](../agi2/poyaysis/ex106/ex106f/NOTES.md) supported several relations in one space. Specialist spaces still won individual tasks. | Specify the relations before choosing the shared coordinates. Keep a private-space control at equal vocabulary storage. |
+| [Head studies](../agi2/poyaysis/ex106/HEADS.md) found gains from aligned forecasts, mixed effects from copying and strong performance from suffix memory. | Record what each channel contributes and whether it displaces new possibilities. Count stored examples separately from dense parameters. |
+| [Coherence studies](../agi2/poyaysis/ex107/COHERENCE.md) exposed shortcuts through the immediate join and lexical overlap. | Test recovery of a particular association after holding the local ending and available symbols fixed. |
+| [Profiles](../agi2/poyaysis/ex107/ex107a/NOTES.md) detected literal copying. [The fuzzy solver](../agi2/poyaysis/ex108/NOTES.md) improved topic scores over direction alone but lost to the original generator on that measure. | Treat correspondence as evidence for individual decisions. Test whether the output actually advances the requested relation. |
+
+[Ex106q](../agi2/poyaysis/ex106/ex106q/NOTES.md) separates width from composition. Sixteen parallel reads recovered an earlier pairing after a delay in 245 of 256 complete fixtures. They recovered its two-link consequence in none. Routing two reads through earlier results raised the latter count to 247. Eight reads with the same routing passed 249. Yet the intended delayed consequence was the highest-probability word in zero of 1,024 individual trials. The fixture supplied the lookup algorithm and left the desired depth unspecified in the input. It showed that the operation was available. Whether the prefix can select it remains open.
+
+The corpus measurements above use TinyStories. The exchange fixtures use sampled IDs. [The Whitman demonstration](../agi2/poyaysis/ex106/ex106c/NOTES.md) used the entire literary corpus. Its neighborhoods and samples motivate tests on reserved poems. They supply no held-out verse result. The combined architecture below is a proposal.
 
 ## §1 Entities
 
@@ -159,6 +173,43 @@ The evaluator fixes the probes independently of the candidate processor. The sel
 
 Distinct occurrences can have identical keys and different values. Keep that ambiguity observable when testing retrieval. A topic average, a remembered transition and a participant binding are possible specializations.
 
+### Binding [P]
+
+*Serves:* G-1, G-3
+
+A binding records **which occurrence filled which place in a relation**. In the minimal contrast in [CRITERIA.md](CRITERIA.md), the two observed pairs contain the same four IDs under exchange. The binding changes. A bag of those IDs cannot describe that change.
+
+| Field | Meaning |
+|---|---|
+| relation and slot | The observed operation and the place being queried |
+| source and filler | Occurrence addresses that supplied the link and its value |
+| support and scope | Competing links, validity conditions and evidence for revision |
+| consequence | A prediction or probe that should change if the link changes |
+
+A trace can carry a candidate binding. Retrieving a familiar word, retaining a binding and expressing its consequence are three independently testable behaviors. Preserve competing links when a query cannot distinguish them. No inventory of people or grammatical roles is part of this definition.
+
+### Route and output selection [P]
+
+*Serves:* G-2, G-3, G-4
+
+A **route** records which read supplied the query for a later read. A parallel group shares an incoming state. A dependent read consumes a result produced inside this decision, before any new ID enters the stream. One operator can run twice. Record the number of simultaneous reads, the longest chain of dependent reads and the number of distinct parameter sets separately.
+
+| Field | Meaning |
+|---|---|
+| query source | A visible prefix position, a trace or an earlier read in this decision |
+| intermediate result | Distribution over possible keys, with source addresses and unsupported mass |
+| next operation | Stop, follow a declared relation, or abstain from this route |
+| output weight | Share of the next-token distribution allocated to this route |
+| decision evidence | Visible cues and state that determined the route and its weight |
+
+The selector in the generating set chooses **which computation to run**. An output gate decides **how much its result should affect emission**. The sampler then chooses a word. A supplied route tests execution. A rule inferred from construction examples must also show when to stop, when to continue and when to leave the ordinary forecast alone.
+
+### Correspondence profile [P]
+
+*Serves:* G-2, G-3
+
+For one frozen build, record the call length, answer length, operator IDs, pooling rule and construction distribution of the resulting scores. Record a mismatched distribution separately. The profile describes what scores are common under a sampling rule. It supplies neither a truth value nor a universal coherence threshold. A change of codec, embedding, projections, pooling or lengths requires a new profile or an explicitly marked extrapolation.
+
 ### Candidate [P]
 
 *Serves:* G-3, freedom
@@ -167,6 +218,8 @@ Distinct occurrences can have identical keys and different values. Keep that amb
 |---|---|---|
 | extension | Nonempty sequence of TokenId | A possible continuation, including a single token |
 | evidence | References to active traces and relations | What favors or weakens this possibility |
+| proposedBy | Set of channels | Which sources admitted the candidate before ranking |
+| components | Named scores | Direction, source address and copy mass, correspondence, exclusion and any external memory contribution |
 | score | Finite real number | Relative support before normalization |
 | allowed | Boolean | Explicit legality, independent of statistical preference |
 
@@ -305,6 +358,17 @@ The final set must be nonempty. Several paths may survive. For instance, if an e
 
 An unconstrained relation accepts everything. Require controls that it rejects, and test separately whether the output **expresses** a required distinction. A vague line can remain compatible with either opening while giving a reader no way to tell them apart. These definitions concern observable consequences in a specified domain. They leave grounding outside the stream open.
 
+### Four questions about a continuation
+
+| Question | Observable | What can fool it |
+|---|---|---|
+| Does the next token fit here? | Directional probability or bits saved by the prefix | The last two words alone may explain the gain. |
+| Does it stay on topic? | Association, alignment or transformed cosine | A copied passage or list of related nouns can score highly. |
+| Does it preserve the relevant link? | Exchange one earlier pairing and test for a reversal | Repeating the nearest ID or guessing from word frequency can appear to retrieve a link. |
+| Does it develop the link? | A later consequence follows the right source after a shared opening | A single forced token can reveal the cue without carrying its effect forward. |
+
+These are probes of the path definition above. A low score may leave a relationship unresolved. A high score on one probe cannot establish that a compatible interpretation survives the whole passage. A binding test applies only where a distinction has consequences.
+
 ### What could populate A?
 
 *Serves:* G-2, G-3, G-4 · **[P]**
@@ -322,9 +386,77 @@ For example, the last row could score a continuation d by
 $B[(h,e),d]=\log P(d\mid h,e)-\log P(d\mid h)$
 with local context h, retrieved evidence e and declared smoothing. Nothing requires e to have a human-readable name. A may be a family of relations with different shapes. Record the information each one consumes and produces.
 
-### How the reference compiler constructs a transformer
+### Candidate compiler for whole words [P]
 
-*Serves:* G-2 through G-4 · **[D]** direct compilation from corpus statistics. The formulas describe the reference implementation. **[P]** using them as a candidate repertoire for the general processor.
+Start with a compact vocabulary readout. It lets us inspect the effect of a relation before introducing residual writes or a feed-forward loop. The [ex97 compiler](../agi2/poyaysis/ex97/compile_model.py) remains a reference for those additional mechanisms. Its parameters describe a separate configuration.
+
+#### Derive the space from the relations
+
+Use row embeddings. Denote counts by $C_h$, a strictly positive row distribution by $A_h$ and its row-centered log by $S_h$. Earlier experiments also use A for raw evidence. Record the representation of each matrix explicitly. In [ex106b](../agi2/poyaysis/ex106/ex106b/heads.py), each lag contributes equal total weight within its band. Shrink positive PMI by $c/(c+5)$, divide by 0.35 and take row softmax. The four bands are 1, 1–5, 6–16 and 1–64. These are supplied choices.
+
+For $S_h\approx U_h\Sigma_h V_h^\top$, calculate $Q_h=d^{1/4}U_h\Sigma_h^{1/2}$ and $K_h=d^{1/4}V_h\Sigma_h^{1/2}$. Stack the factor columns in $M=[Q_1,K_1,\ldots,Q_H,K_H]$. With the leading w right singular vectors R of M, set $E=MR$. Split $R^\top$ into per-head blocks $W_{Q,h}$ and $W_{K,h}$. Report the effects of rank d and shared width w separately. A subsequent bilinear readout in frozen E can only use its column space.
+
+Keep the following operator available, either as factors or as a materialized matrix.
+
+$$
+T_h=W_{Q,h}W_{K,h}^\top/\sqrt d,\qquad s_h(x,y)=xT_h y^\top .
+$$
+
+Here x and y are embedding rows. The row $xT_h$ describes a transformed query. The vector $xT_h E^\top$ scores possible vocabulary entries. A softmax over these entries has a different meaning from attention over source positions. An operator $T_h$ earns an intertwining claim only through R-10 with a specified map F and operations. A high cosine alone cannot establish commutation.
+
+#### Align forecasts at one destination
+
+[Ex106n](../agi2/poyaysis/ex106/ex106n/NOTES.md) refits four rank-64 interactions in the frozen width-256 space. At next position t, the lag-k head reads the occurrence at $t-k$ and predicts the ID at t. The lag is part of the relation. The 1–64 association head above answers a different question.
+
+For a smoothed construction prior p and lag counts $C_k$, project $\log(1+C_k(i,j)/(32p_j))$ after subtracting its p-weighted row mean. Fit row and column factors in E by weighted least squares and rank truncation as in [ex106m](../agi2/poyaysis/ex106/ex106m/study.py). A candidate forecast is
+
+$$
+\ell_t(j)=\log p_j+\sum_{k\in\{1,2,3,4\},\ t-k\ \mathrm{visible}} k^{-1} E_{x_{t-k}} T^{\mathrm{lag}}_k E_j^\top .
+$$
+
+Add the prior once. With no available lag the forecast is the prior. Keep the original band operators for correspondence probes. When both sets are used, count both. A direct suffix table is a strong independent reference. If used at inference it becomes an additional memory with a declared fallback.
+
+#### Decide when to retrieve
+
+A pointer first distributes mass over earlier occurrences. Aggregate repeated destinations by ID. A separate gate $g\in[0,1]$ sets the total copy mass in $(1-g)P_{\mathrm{vocab}}+gP_{\mathrm{copy}}$. Set g to zero for an empty eligible source set. An induction read votes for a past cue's successor. A pointer may vote for the source itself. A binding supplies a reason to choose among competing sources. Preserve the source addresses until after inspection.
+
+Test whether evidence for a specific supported link can control g. A fixed mass is the comparison. Never use whether the **observed future** repeats as a gate input. New words may need probability even when a familiar source is available.
+
+#### Follow a retrieved relationship
+
+Suppose a prefix associates a with x and x with u. An immediate query about a can return x. A second read can use that x to recover u, even if the second link appeared earlier in the passage. Both reads occur before emission. Repeating the original query over the same unchanged state cannot implement this dependency by itself.
+
+Let $r_1(z)$ be the first read's mass on key z. Let $P_p(j\mid z)$ be the distribution of eligible successors of z in the visible prefix p, with an all-zero row for an unsupported key. The supplied successor route is
+
+$$
+r_2(j)=\sum_z r_1(z)P_p(j\mid z).
+$$
+
+Split each key's mass among its own eligible occurrences. If only half the first read has a supported continuation, the second read returns half the mass. Preserve that shortfall. Keep occurrence provenance when merging by token would conflate two bindings. Ex106q grouped by ID, so it could still mix incompatible uses.
+
+For a proposed gate, let $g_i$ be nonnegative allocations summing to at most one. With each read carrying at most unit mass, one conservative combination is
+
+$$
+P(j)=\left(1-\sum_i g_i\sum_z r_i(z)\right)P_{\mathrm{vocab}}(j)+\sum_i g_i r_i(j).
+$$
+
+Unused mass returns to the forecast. Measure both the change in preference between designated rivals and the rank of the intended word across the vocabulary. A small vote can change the former while leaving a different word first. Retain the ungated forecast as a control.
+
+**First candidate [P].** On construction examples, group prefixes by visible query cues, support and ambiguity. Compare the observed continuations under the forecast, direct read and composed read. Estimate the channel weights from these groups with a declared fallback for sparse evidence. Freeze them before evaluation. A cue may specify the requested operation in a controlled fixture. A stream with no such cue may support several readings. No feed-forward implementation or particular head count is assumed.
+
+#### Score a tentative extension
+
+For call X and proposed answer Y, form one score per band:
+
+$$
+c_h(X,Y)=\cos\big(\mathrm{mean}(XT_h),\mathrm{mean}(YT_h)\big).
+$$
+
+X and Y contain rows of E. Pool over positions before comparing, with a declared zero-vector fallback. Mean and coordinate-wise maximum both discard order. Maximum also depends on the coordinate basis. The directed join instead averages $xT_h y^\top$ over pairs straddling the cut at each eligible lag and averages the eligible lags.
+
+[Ex108](../agi2/poyaysis/ex108/solver.py) computed genuine and shifted profiles from 24-word calls for each answer length 1–12. Its semantic term rewards rising percentiles until they saturate. Its separate exclusion term attenuates extreme average similarity. Each term multiplies a candidate's weight before normalization. These are soft preferences. Keep client prohibitions separate. A search can only choose candidates it receives, so inspect the full vocabulary before attributing a failure to ranking.
+
+### Text adapter and recurrent reference
 
 #### Build the token inventory
 
@@ -334,7 +466,7 @@ Keep the 2,048 most frequent construction words plus one shared placeholder. Fre
 
 [Ex98](../agi2/poyaysis/ex98/NOTES.md) motivates this simplification. It retained internal apostrophes in spellings. For the punctuation-free target, remove an internal apostrophe without splitting the word. Recount the vocabulary after normalization. Results varied by context window and probe. Whole words let us control for fragmentation while we study semantic transfer.
 
-#### Build the semantic space
+#### Ex97 reference · Build the semantic space
 
 [The compiler](../agi2/poyaysis/ex97/compile_model.py) builds two views of the same tokens. Let $p_j$ be the smoothed frequency of j as a successor. For any count matrix C, write $C_{i+}$ for the row total.
 
@@ -347,7 +479,7 @@ The first view asks what follows i more often than the base rate predicts. The s
 
 Here $\alpha$ is LIFT_SUPPORT. Center the local scores within rows. Apply a seeded range sketch, QR and a small singular value decomposition (SVD) to each view. The embedding uses normalized rows of $U\sqrt{\Sigma}$. Its registers hold local behavior, topical association, space for a structural write, and boundary and strength signals. A separate topic table discounts frequent tokens. At each occurrence, the predecessor can shift the topic by the supported difference between the successor centroids of the longer and shorter suffixes.
 
-#### Build the attention addresses
+#### Ex97 reference · Build the attention addresses
 
 **A score matrix specifies how to find evidence.** It is distinct from the normalized attention weights over the particular positions available at inference.
 
@@ -595,11 +727,17 @@ verify that the loaded lexical inventory agrees with the embedding IDs
 
 *Serves:* G-2, G-4
 ```text
-count directed successors and weighted topical neighbors separately
-derive the prior, smoothed successor lift and positive topical scores
-factor both views and allocate distinct residual registers
-compile predecessor-dependent shifts from successor centroids
-leave an unsupported shift at zero
+declare the relation families, vocabulary, weighting and dimensions
+for the joint build
+    factor each relation and record its direct rank-limited approximation
+    project the concatenated factors onto shared vocabulary coordinates
+    verify each read again after sharing
+for the ex97 reference
+    count directed successors and weighted topical neighbors separately
+    derive the prior, smoothed successor lift and positive topical scores
+    factor both views and allocate distinct residual registers
+    compile predecessor-dependent shifts from successor centroids
+    leave an unsupported shift at zero
 ```
 
 ### R-18 · Factor addresses from accumulated statistics [D method, P weighting]
@@ -609,7 +747,7 @@ leave an unsupported shift at zero
 declare orientation, weighting, marginal policy and rank for each relation
 accumulate counts without crossing independent streams
 replace every changed score row's Gram contribution, or finalize by blocks
-center the Gram matrix and extract leading right singular directions
+use the declared centering convention and factor the resulting scores
 form scaled queries and keys and check their product against the direct scores
 apply positional terms and eligibility before the attention softmax
 ```
@@ -641,12 +779,70 @@ freeze the readout, prior, continuation keys and auxiliary tables
 
 *Serves:* G-3, G-4
 ```text
-project the final state and add the vocabulary prior
+form vocabulary logits, counting the vocabulary prior exactly once
 add the auxiliary votes and restore the original log-sum-exp
-score pointer sources with split keys and causal eligibility
+score eligible pointer sources using the declared keys
+calculate copy mass from prefix evidence only, zero for no eligible source
 use the same whole-word inventory for both channels
 mix by copy mass and sum all source votes with the same token ID
 apply declared client interventions and pass the distribution to R-9
+```
+
+### R-22 · Preserve a binding [P]
+
+*Serves:* G-1, G-3
+
+```text
+record competing links by occurrence and declared slot
+retrieve from the available query, preserving ties and missing evidence
+expose source addresses, the selected link and the consequence separately
+expire or revise only under the declared scope and update rule
+```
+
+### R-23 · Align predictive reads [P]
+
+*Serves:* G-3, G-4
+
+```text
+name the destination and all visible lag sources
+score each source with the operator for that distance
+combine the contributions with one vocabulary prior
+record the full scores and which IDs survive proposal selection
+```
+
+### R-24 · Evaluate without committing [P]
+
+*Serves:* G-3, G-4
+
+```text
+check the profile against the build and passage lengths
+compute support and exclusion for each proposed extension on isolated state
+expose individual votes, soft weights and eligibility
+normalize once after combining the declared candidate weights
+commit only the selected extension and its updated evidence
+```
+
+### R-25 · Route a read through another read [P]
+
+*Serves:* G-2, G-3, G-4
+
+```text
+identify the query and the eligible earlier evidence at the current cut
+retain first-read weights and occurrence addresses
+use the supported intermediate keys as queries for the next relation
+keep unsupported mass separate and stop at the declared step limit
+report each dependency without advancing the prefix
+```
+
+### R-26 · Select which result controls emission [P]
+
+*Serves:* G-1, G-3, G-4
+
+```text
+choose the route and its stopping point from visible evidence
+allocate output weights and return unused mass to the vocabulary forecast
+record the ungated forecast, read contributions and resulting distribution
+apply the proposal policy, client restrictions and ordinary emission once
 ```
 
 ## §5 Information boundaries
@@ -657,7 +853,7 @@ The compiler receives construction streams. The generator sees frozen parameters
 
 ## §6 Numbers [T]
 
-*Serves:* G-4. Vocabulary settings follow ex98. Other values are starting points from [ex97](../agi2/poyaysis/ex97/NOTES.md). Count every offset, window and draw in word positions, including unknown occurrences. Recheck these ranges because the same number of words spans more text than the earlier pieces.
+*Serves:* G-4. Vocabulary settings follow ex98. The compact study uses shared width 256, head rank 64 and four forecast lags. Its 24-word calls, 12-word answers and 32 proposals are experimental settings. The residual dimensions and other values below are starting points from [ex97](../agi2/poyaysis/ex97/NOTES.md). Count every offset, window and draw in word positions, including unknown occurrences. Recheck these ranges because the same number of words spans more text than the earlier pieces.
 
 | Name | Value | Unit or meaning |
 |---|---:|---|
@@ -733,6 +929,14 @@ A researcher supplies a stream, declares the relation to test and compares a dir
 | Every adjacent pair passes while the full path fails | Propagate only from reachable interpretations | R-15 |
 
 ## Open questions
+
+**Next three tests, in order**
+
+1. Can one visible cue request the direct answer and another request the consequence? Keep the final words identical and test both requests under exchange and reordering. Compare a supplied route with selection derived from examples.
+2. Can the selected result win across the vocabulary while preserving new content on ordinary calls? Compare fixed and prefix-dependent weights. Include unsupported queries and a smaller routed model.
+3. Does the benefit survive generation on reserved Whitman poems? Hold the proposal set fixed first, then vary coverage. Inspect the first point where the intended distinction is lost.
+
+**Other open questions**
 
 - **Q-1 [P]** Which configurations should become candidate units? Compare fixed spans with recurring spans that admit multiple substitutions. Start with both on the same streams and charge each for storage.
 - **Q-2 [P]** How should conflicting traces coexist? Compare a pooled vector with individually retrievable occurrences. Start with the latter as a reference and measure what pooling loses.

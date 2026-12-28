@@ -4,7 +4,7 @@ D-1, D-2 and D-10 govern the general processor. D-3 through D-6 record choices i
 
 ## Decisions
 
-### D-1 · Derive reusable operations on opaque BPE streams — Decided [D]
+### D-1 · Derive reusable operations on opaque token streams — Decided [D]
 
 - **Choice.** Begin with ordered token occurrences. Treat the corpus as worked examples. Specify a distinction we want to preserve before choosing a matrix to encode it.
 - **Alternatives.** Require a participant and event schema, optimize next-token accuracy alone, reproduce a Whitman passage, or define success as reaching a chosen last token.
@@ -14,7 +14,7 @@ D-1, D-2 and D-10 govern the general processor. D-3 through D-6 record choices i
 
 ### D-2 · Compile token relations directly — Decided [D]
 
-- **Choice.** Derive the vocabulary from the construction poems. Use BPE token IDs, counts, factorizations and direct solves. Keep one current Whitman implementation.
+- **Choice.** Derive the vocabulary from the construction poems. Use whole-word token IDs, counts, factorizations and direct solves. Keep one current Whitman implementation.
 - **Alternatives.** Hand-author a complete vocabulary of meanings, optimize weights iteratively against predictions, or maintain a generator for every study.
 - **Why.** G-2 and G-4 require us to identify the evidence for each relation and isolate what survives compilation.
 - **Evidence.** Measured by `just cc-run` in [ex97](../agi2/poyaysis/ex97/NOTES.md). The [lexical check](../agi2/poyaysis/ex97/lexical_results.json) reports zero errors across 15,716,352 decisions. It checks spelling legality only.

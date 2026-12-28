@@ -4,9 +4,34 @@
 
 Whitman is a research project about discovering reusable operations in a
 stream of tokens and compiling them into a transformer. We use Walt
-Whitman’s verse as a working corpus. The processor gets a sequence of
-IDs from byte-pair encoding (BPE). It has to work even when nobody has
-identified a word, a subject or a sentence.
+Whitman’s verse as a working corpus. This first build uses the 2,048 most frequent whole words in the
+construction poems. The attention operations see ordered IDs.
+
+## Run Whitman
+
+Use Python 3.11 or newer, uv and just. From this directory run
+
+```sh
+just build
+just check
+just evaluate
+./repl.py < example.txt
+./repl.py
+```
+
+The build reads the local indented edition of *Leaves of Grass* at
+`../agi2/samples/whitman.txt`. To use another copy of this edition run
+`just corpus=/path/to/whitman.txt build` and supply the same override
+for evaluation. Unindented titles separate poems. Plain flush-left
+text needs a different reader. Only the build and evaluation need the
+source. The REPL loads local `weights.npz`.
+
+Enter a prompt or try `/inspect the sea and the land and the` to see
+the five strongest words from each channel before sampling. Each prompt
+starts fresh with the current seed. Use `/seed 97`, `/length 48`,
+`/help` and `/exit`. Generation halves the weight of words in the last
+eight positions, then samples among the top 32. Evaluation uses the
+unmodified distribution.
 
 ## A small example
 
@@ -31,7 +56,7 @@ the symbols and their arrangement are unfamiliar.
 
 We treat the corpus as a collection of worked examples. We count
 relationships, factor the resulting matrices and calculate attention
-and feed-forward weights directly. We then compare the behavior of
+weights directly. We then compare the behavior of
 the compiled transformer with the operation we intended it to perform.
 
 Our hypothesis is that a small **generating set** of transformations
@@ -44,13 +69,51 @@ event differently, can a new line evoke one person’s experience without
 repeating the words that introduced it? A correct lookup is one step.
 Giving a reader enough evidence to recognize the connection is another.
 
-## Project status
+## First build
 
-This repository contains the design and evaluation criteria. The
-general processor is still a research proposal. The runnable verse
-prototype and experimental results live in `poyaysis/ex97` in the
-separate `agi2` repository. Links to those local files assume that
-`agi2/` and `whitman/` are sibling directories.
+The compiler shuffles poems with seed 97 before fitting the vocabulary.
+It lowercases text, joins internal apostrophes, expands & to and, and
+keeps unknown words as positions with ID zero. They cannot be emitted
+or copied. Four bands (1, 1–5, 6–16, 1–64) supply positive PMI factors
+for a shared 256-dimensional embedding. The compiler uses batch
+factorization at this scale. It saves both the band projections and
+four rank-64 conditional forecast maps. Only the latter score words at
+runtime, each predicting the same destination from a different lag.
+
+One pointer shares the immediate forecast's query and key factors. It
+allocates 10% to earlier words by compatibility, recency and predecessor
+similarity. For the last two cues, direct reads vote for earlier
+successors (6% and 1%). Two dependent reads follow those successors
+once more (1% each). Unmatched mass returns to the forecast. The window
+covers 257 words. These routes are supplied. A repeated ID can mix
+unrelated occurrences. Learning when to follow a link remains open.
+
+### Measurements on Leaves of Grass
+
+307 construction poems, 38 calibration poems, 38 evaluation poems.
+Of 9,269 noninitial evaluation words, 7,652 had known IDs. Each
+prediction saw the real preceding words. New means absent from the
+visible window. The final column measures access to those 3,909 words.
+
+| Reads | Bits per known word ↓ | Top 1 | Top 32 | New top 32 |
+|---|---:|---:|---:|---:|
+| Forecasts alone | 8.5888 | 12.23% | 54.19% | 29.37% |
+| Add pointer | 8.3350 | 12.64% | 56.18% | 27.83% |
+| Add direct reads | 8.3039 | 12.98% | 56.35% | 27.53% |
+| Add follow-ups (REPL) | 8.2987 | 13.02% | 56.34% | 27.40% |
+| Same reads with calibrated weights | 8.5661 | 14.26% | 54.82% | 21.82% |
+
+The calibration comparison fits global votes with one least-squares
+solve on probability residuals, clips negative weights and caps total
+mass at one. It favors repetition. We chose the fixed routed mix after
+examining this split for its lower overall loss. These are exploratory
+comparisons. The small follow-up gain does not establish reasoning or
+sustained coherence. The next test is whether the prefix can tell us
+when to leave room for a new word.
+
+The first build implements the compact forecast and retrieval path.
+The recurrent feed-forward processor and automatic discovery of
+routes remain proposals. Research links assume sibling repositories.
 
 - [Ontology](ONTOLOGY.md) defines the state, transformations and processing rules.
 - [Criteria](CRITERIA.md) gives test cases and identifies what remains unverified.
