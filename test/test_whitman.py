@@ -43,12 +43,33 @@ class Contracts(unittest.TestCase):
             model = Model(bank)
         for ids in [[], [0], [1], [1, 2, 1], [0, 1, 2, 0] * 100]:
             p = combine(*model.inspect(ids), ROUTED)
+            output = model.predict(ids)
+            self.assertEqual(output[0], 0)
+            self.assertAlmostEqual(output.sum(), 1)
+            self.assertTrue(np.all(output >= 0))
+            np.testing.assert_array_equal(output[ids], p[ids])
             self.assertEqual(p[0], 0)
             self.assertAlmostEqual(p.sum(), 1)
             self.assertTrue(np.all(p >= 0))
         self.assertEqual(
             model.generate(["sea"], 12, 97), model.generate(["sea"], 12, 97)
         )
+
+    def test_invention_reference(self):
+        from compiler import successor_tables
+        from experiments.invention.study import Trial
+
+        with np.load(MODEL) as data:
+            bank = dict(data)
+        # Compare compiled counts to the study's independent occurrence lists.
+        a, b, c, d = 1, 2, 3, 4
+        rows = [np.array([a, b, c])] * 50 + [np.array([a, b, d]), np.array([b, 0, c])]
+        bank["pairs"], bank["triples"] = successor_tables(rows, len(bank["terms"]))
+        model = Model(bank)
+        reference = Trial(bank, rows)
+        for x in ([a, b], [c, a, b], [0], [d, c, b, 0, a, b], [a, b] * 40):
+            expected = list(reference.predictions(np.array(x)))[10]
+            np.testing.assert_allclose(model.predict(x), expected, atol=1e-14)
 
 
 if __name__ == "__main__":

@@ -101,6 +101,19 @@ def forecast(e, c, prior):
     )
 
 
+def successor_tables(rows, n):
+    # Store counts, never a dense vocabulary cube or cross-poem transitions.
+    pairs = counts(rows, n, 1)
+    i, j = np.nonzero(pairs)
+    triples = np.concatenate(
+        [np.column_stack((row[:-2], row[1:-1], row[2:])) for row in rows]
+    )
+    keys, frequency = np.unique(
+        triples[triples.all(axis=1)], axis=0, return_counts=True
+    )
+    return np.column_stack((i, j, pairs[i, j])), np.column_stack((keys, frequency))
+
+
 def build(path):
     from model import Model, allocations
 
@@ -116,7 +129,10 @@ def build(path):
     p = freq / freq.sum()
     e, bands = embedding(rows, n)
     lag = [forecast(e, counts(rows, n, k), p) for k in range(1, 5)]
+    pairs, triples = successor_tables(rows, n)
     bank = {
+        "pairs": pairs,
+        "triples": triples,
         "digest": hashlib.sha256(path.read_bytes()).hexdigest(),
         "terms": np.array(terms),
         "prior": p,

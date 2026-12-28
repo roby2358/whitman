@@ -24,14 +24,16 @@ def evaluate(path):
         "fixed routed": ROUTED,
         "calibrated": model.calibrated,
     }
-    totals = np.zeros((3, len(variants), 3))
+    labels = [*variants, "invention"]
+    totals = np.zeros((3, len(labels), 3))
     n = np.zeros(3, dtype=int)
     for prefix, target in cases(rows):
         base, reads = model.inspect(prefix)
         groups = [0, 1 if target in prefix else 2]
         n[groups] += 1
-        for i, weights in enumerate(variants.values()):
-            p = combine(base, reads, weights)
+        predictions = [combine(base, reads, w) for w in variants.values()]
+        predictions.append(model.predict(prefix))
+        for i, p in enumerate(predictions):
             totals[groups, i] += [
                 -np.log2(p[target]),
                 p.argmax() == target,
@@ -41,7 +43,7 @@ def evaluate(path):
     for group, count, table in zip(("All", "Repeated", "New to window"), n, totals):
         print(group, count)
         print("condition       bits    top1   top32")
-        for label, measures in zip(variants, table / count):
+        for label, measures in zip(labels, table / count):
             print(f"{label:14} {measures[0]:.4f} {measures[1]:7.2%} {measures[2]:7.2%}")
 
 

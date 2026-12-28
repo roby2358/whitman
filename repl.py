@@ -13,11 +13,21 @@ HELP = "Enter a prompt, /inspect TEXT, /length 1..512, /seed N, /help or /exit."
 def inspect(model, prompt):
     prefix = [model.index.get(w, 0) for w in prompt]
     base, reads = model.inspect(prefix)
-    final = combine(base, reads, ROUTED)
+    routed = combine(base, reads, ROUTED)
+    final = model.predict(prefix)
     print("+", " ".join(model.terms[prefix]))
     for name, p in zip(
-        ("forecast", "pointer", "direct1", "follow1", "direct2", "follow2", "output"),
-        (base, *reads, final),
+        (
+            "forecast",
+            "pointer",
+            "direct1",
+            "follow1",
+            "direct2",
+            "follow2",
+            "routed",
+            "output",
+        ),
+        (base, *reads, routed, final),
     ):
         top = [f"{model.terms[i]} {p[i]:.2%}" for i in p.argsort()[:-6:-1] if p[i]]
         print(f"+ {name:9}", ", ".join(top) or "abstains")

@@ -69,7 +69,7 @@ event differently, can a new line evoke one person’s experience without
 repeating the words that introduced it? A correct lookup is one step.
 Giving a reader enough evidence to recognize the connection is another.
 
-## First build
+## How Whitman works
 
 The compiler shuffles poems with seed 97 before fitting the vocabulary.
 It lowercases text, joins internal apostrophes, expands & to and, and
@@ -77,8 +77,8 @@ keeps unknown words as positions with ID zero. They cannot be emitted
 or copied. Four bands (1, 1–5, 6–16, 1–64) supply positive PMI factors
 for a shared 256-dimensional embedding. The compiler uses batch
 factorization at this scale. It saves both the band projections and
-four rank-64 conditional forecast maps. Only the latter score words at
-runtime, each predicting the same destination from a different lag.
+four rank-64 conditional forecast maps. Each forecast predicts the same
+destination from a different lag. The longest band also informs invention.
 
 One pointer shares the immediate forecast's query and key factors. It
 allocates 10% to earlier words by compatibility, recency and predecessor
@@ -87,6 +87,23 @@ successors (6% and 1%). Two dependent reads follow those successors
 once more (1% each). Unmatched mass returns to the forecast. The window
 covers 257 words. These routes are supplied. A repeated ID can mix
 unrelated occurrences. Learning when to follow a link remains open.
+
+### Invention
+
+Whitman applies [trial 10](experiments/invention/NOTES.md) after retrieval.
+In `/inspect`, compare `routed` with `output`. Every word in the window
+keeps its routed probability. Whitman divides the remaining mass equally
+between two normalized proposals over absent words.
+
+- Soften the forecast with exponent 0.6 and multiply by the exponential
+  of the mean long-band score from positions 5–64 back.
+- Use successor counts for the last word with 32 prior observations.
+
+A matching two-word suffix contributes up to 25% of that combined
+proposal. Its weight is the smaller of 0.25 and n/(n+32), where n counts
+known successor occurrences outside the visible vocabulary. The compiler
+saves sparse pair and triple counts from construction poems. Rebuild
+older weights with `just build`. The REPL needs no corpus at runtime.
 
 ### Measurements on Leaves of Grass
 
@@ -100,18 +117,20 @@ visible window. The final column measures access to those 3,909 words.
 | Forecasts alone | 8.5888 | 12.23% | 54.19% | 29.37% |
 | Add pointer | 8.3350 | 12.64% | 56.18% | 27.83% |
 | Add direct reads | 8.3039 | 12.98% | 56.35% | 27.53% |
-| Add follow-ups (REPL) | 8.2987 | 13.02% | 56.34% | 27.40% |
+| Add follow-ups | 8.2987 | 13.02% | 56.34% | 27.40% |
+| Add invention (REPL) | 7.5551 | 13.89% | 57.70% | 29.91% |
 | Same reads with calibrated weights | 8.5661 | 14.26% | 54.82% | 21.82% |
 
 The calibration comparison fits global votes with one least-squares
 solve on probability residuals, clips negative weights and caps total
-mass at one. It favors repetition. We chose the fixed routed mix after
-examining this split for its lower overall loss. These are exploratory
-comparisons. The small follow-up gain does not establish reasoning or
-sustained coherence. The next test is whether the prefix can tell us
-when to leave room for a new word.
+mass at one. It favors repetition. We use the fixed routed weights
+with invention. New-word top-32 access rose from 27.40% to 29.91%,
+while new-word top-1 accuracy fell from 3.12% to 2.10%. Repeat loss
+stayed at 4.9298 bits. The comparison is exploratory because the
+evaluation split also informed the earlier choice of routing weights.
+[Paired generations](experiments/invention/samples.md) show that
+repetitive continuations are still possible.
 
-The first build implements the compact forecast and retrieval path.
 The recurrent feed-forward processor and automatic discovery of
 routes remain proposals. Research links assume sibling repositories.
 

@@ -26,6 +26,56 @@ def combine(base, reads, weights):
     return (1 - vote.sum()) * base + vote
 
 
+class Invention:
+    """Reallocate only the routed probability reserved for unseen words."""
+
+    def __init__(self, bank):
+        if "pairs" not in bank or "triples" not in bank:
+            raise SystemExit("Missing successor tables. Run just build again.")
+        self.prior = 32 * bank["prior"]
+        self.prior[0] = 0
+        self.pairs = {}
+        self.triples = {}
+        for a, b, n in bank["pairs"]:
+            if b:
+                self.pairs.setdefault(a, {})[b] = n
+        for a, b, c, n in bank["triples"]:
+            self.triples.setdefault((a, b), {})[c] = n
+        # The final pair of band factors addresses lags 1–64.
+        width = bank["lag"].shape[-1]
+        q, k = np.split(bank["embedding"] @ bank["bands"][:, -2 * width :], 2, axis=1)
+        self.topic = (q @ k.T / np.sqrt(width)).astype("f")
+
+    def apply(self, prefix, base, routed):
+        x = np.asarray(prefix[-WINDOW:], dtype=int)
+        if not len(x):
+            return routed.copy()
+        seen = np.unique(x)
+        mass = 1 - routed[seen].sum()
+        if mass <= 0 or len(seen[seen != 0]) == len(base) - 1:
+            return routed.copy()
+        context = x[-64:-4]
+        lift = self.topic[context].mean(0) if len(context) else 0
+        long = base**0.6 * np.exp(lift)
+        local = self.prior.copy()
+        for word, count in self.pairs.get(x[-1], {}).items():
+            local[word] += count
+        local[seen] = long[seen] = 0
+        unseen = 0.5 * (local / local.sum() + long / long.sum())
+
+        suffix = np.zeros_like(base)
+        for word, count in self.triples.get(tuple(x[-2:]), {}).items():
+            suffix[word] = count
+        suffix[seen] = 0
+        support = suffix.sum()
+        if support:
+            weight = min(0.25, support / (support + 32))
+            unseen = (1 - weight) * unseen + weight * suffix / support
+        result = mass * unseen
+        result[seen] = routed[seen]
+        return result
+
+
 class Model:
     def __init__(self, bank):
         self.terms = bank["terms"]
@@ -37,6 +87,7 @@ class Model:
         q = qk[0, 0]
         self.unit = q / np.linalg.norm(q, axis=1, keepdims=True).clip(1e-12)
         self.calibrated = bank["weights"]
+        self.invention = Invention(bank)
 
     def pointer(self, x):
         if not len(x) or not x[-1]:
@@ -59,11 +110,15 @@ class Model:
         )
         return base / base.sum(), reads
 
+    def predict(self, prefix):
+        base, reads = self.inspect(prefix)
+        return self.invention.apply(prefix, base, combine(base, reads, ROUTED))
+
     def generate(self, prompt, length, seed):
         rng = np.random.default_rng(seed)
         ids = [self.index.get(w, 0) for w in prompt]
         for _ in range(length):
-            p = combine(*self.inspect(ids), ROUTED)
+            p = self.predict(ids)
             # Sampling policy only. Keep repeated words possible.
             p[ids[-8:]] *= 0.5
             top = np.argsort(-p, kind="stable")[:32]
