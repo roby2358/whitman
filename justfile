@@ -34,3 +34,6 @@ grounding-heads:
 
 relations:
     uv run --locked python -m experiments.relations.study {{corpus}}
+
+joint:
+    uv run --locked python -m experiments.relations.joint.study {{corpus}}
