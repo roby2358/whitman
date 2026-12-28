@@ -31,3 +31,6 @@ grounding-repl:
 
 grounding-heads:
     uv run --locked python -m experiments.grounding.heads {{corpus}}
+
+relations:
+    uv run --locked python -m experiments.relations.study {{corpus}}
