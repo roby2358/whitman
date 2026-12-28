@@ -40,3 +40,6 @@ joint:
 
 span-memory:
     uv run --locked python -m experiments.span_memory.study {{corpus}}
+
+contrast:
+    uv run --locked python -m experiments.span_memory.contrast.study {{corpus}}
