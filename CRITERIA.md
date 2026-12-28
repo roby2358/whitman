@@ -198,7 +198,7 @@ Count a pair as successful only when both lines make sense and both are assigned
 
 ## Status
 
-2026-12-28 · R-1 through R-26 are not yet covered as general contracts. U-1 through U-4 are manual. X-1 through X-14 require measured outcomes. The first build checks selected codec, lag, route and probability cases in [unit tests](test/test_whitman.py). See [measurements](README.md#measurements-on-leaves-of-grass) for the initial evaluation. The reference generator's template checks do not certify a general stream processor.
+2026-12-28 · R-1 through R-26 are not yet covered as general contracts. U-1 through U-4 are manual. X-1 through X-14 require measured outcomes. The current build checks codec, lag, window exclusion, vote allocation, route and probability cases in [unit tests](test/test_whitman.py). See [measurements](README.md#measurements-on-leaves-of-grass) for the current evaluation. The reference generator's template checks do not certify a general stream processor.
 
 | Coverage work | pjpd |
 |---|---|

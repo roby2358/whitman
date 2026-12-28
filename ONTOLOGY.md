@@ -2,9 +2,11 @@
 
 This is the implementation reference for the general processor we want to derive from a corpus. **[D]** marks a designer decision, **[D, unbuilt]** a decided capability still to build, **[P]** a proposal awaiting review and **[T]** a tunable quantity. A proposal describes a mechanism to investigate. It carries no claim that the mechanism works.
 
+**Implemented path.** [Whitman](README.md#how-whitman-works) uses whole words, two passes of evidence construction, a shared embedding, lag forecasts, routed retrieval and an absent-word decoder. The broader contracts below describe research goals. The generator has no general binding solver.
+
 ## §0 Purpose [D]
 
-**Discover reusable operations over whole words, then compile them into a transformer that can carry a pattern forward in a new context.** Whitman's verse supplies the corpus. The processor receives one ID per word in order. It gets no punctuation, verse breaks, grammatical labels or named themes.
+**Discover reusable operations over whole words, then compile them into a transformer that can carry a pattern forward in a new context.** Whitman's verse and generated grounding statements form one corpus. The processor receives one ID per word in order. It gets no punctuation, verse breaks, grammatical labels or named themes.
 
 **Working unit [D].** We supply word boundaries so we can study how meaning carries across words. A word may have several senses. Several words may express one idea. Discovering which occurrences belong together remains part of the problem.
 
@@ -339,6 +341,8 @@ $$
 
 **The operational meaning of a prefix is its equivalence class under these probes.** A span contributes meaning in context when replacing it changes a later observable. Two different spans can have the same effect. The same span can have different effects in different contexts.
 
+[Predictive relevance](RELEVANCE.md) measures how much learning a distinction changes the distribution of a chosen consequence in context. The distinction head estimates this quantity from comparable windows.
+
 For example, compare the prefixes `a x b y` and `a y b x`. They have the same token counts. Append `r s a k` and ask which continuation the earlier pairing supports. A preference for x in one case and y in the other witnesses a distinction. A probe that only counts tokens misses it.
 
 For equivalence classes to serve as states, equivalent prefixes must stay equivalent after the same next token. This follows if the probe family includes each future test preceded by every possible next token. With finite probes, look for counterexamples. If a later test splits a class, refine the abstraction. A small numerical distance is useful evidence of similarity but need not be transitive.
@@ -392,7 +396,7 @@ Start with a compact vocabulary readout. It lets us inspect the effect of a rela
 
 #### Derive the space from the relations
 
-Use row embeddings. Denote counts by $C_h$, a strictly positive row distribution by $A_h$ and its row-centered log by $S_h$. Earlier experiments also use A for raw evidence. Record the representation of each matrix explicitly. In [ex106b](../agi2/poyaysis/ex106/ex106b/heads.py), each lag contributes equal total weight within its band. Shrink positive PMI by $c/(c+5)$, divide by 0.35 and take row softmax. The four bands are 1, 1–5, 6–16 and 1–64. These are supplied choices.
+Use row embeddings. Denote counts by $C_h$, a strictly positive row distribution by $A_h$ and its row-centered log by $S_h$. Earlier experiments also use A for raw evidence. Record the representation of each matrix explicitly. In [ex106b](../agi2/poyaysis/ex106/ex106b/heads.py), each lag contributes equal total weight within its band. Shrink positive PMI by $c/(c+5)$, divide by 0.35 and take row softmax. The four bands are 1, 1–5, 6–16 and 1–64. These supplied bands initialize association. The second pass uses frame, variation, window eligibility and association as defined in [the writer](writer.py). Each admitted observation supplies unit mass, independently of the number of eligible positions. Refit the shared projection on those four matrices.
 
 For $S_h\approx U_h\Sigma_h V_h^\top$, calculate $Q_h=d^{1/4}U_h\Sigma_h^{1/2}$ and $K_h=d^{1/4}V_h\Sigma_h^{1/2}$. Stack the factor columns in $M=[Q_1,K_1,\ldots,Q_H,K_H]$. With the leading w right singular vectors R of M, set $E=MR$. Split $R^\top$ into per-head blocks $W_{Q,h}$ and $W_{K,h}$. Report the effects of rank d and shared width w separately. A subsequent bilinear readout in frozen E can only use its column space.
 
@@ -414,7 +418,7 @@ $$
 \ell_t(j)=\log p_j+\sum_{k\in\{1,2,3,4\},\ t-k\ \mathrm{visible}} k^{-1} E_{x_{t-k}} T^{\mathrm{lag}}_k E_j^\top .
 $$
 
-Add the prior once. With no available lag the forecast is the prior. Keep the original band operators for correspondence probes. When both sets are used, count both. A direct suffix table is a strong independent reference. If used at inference it becomes an additional memory with a declared fallback.
+Add the prior once. With no available lag the forecast is the prior. The runtime retains only the association projection alongside the forecasts. Correspondence probes would require retaining the other projections. When both sets are used, count both. A direct suffix table is a strong independent reference. If used at inference it becomes an additional memory with a declared fallback.
 
 #### Decide when to retrieve
 
@@ -462,7 +466,7 @@ X and Y contain rows of E. Pool over positions before comparing, with a declared
 
 Separate poems before counting words. Remove editorial material, lowercase the verse and normalize runs of whitespace and line breaks to one space. Treat punctuation between words as a boundary so adjacent words cannot fuse. Drop punctuation from the normalized text. Split on spaces and discard empty fields. For example, `Ocean, beach!\nField.` gives `ocean beach field` and exactly three IDs.
 
-Keep the 2,048 most frequent construction words plus one shared placeholder. Freeze the map for evaluation and generation. Replace each excluded occurrence separately so token distances survive. Keep poem boundaries outside the stream and reset context between poems. Rebuild all ID-indexed tables when the inventory changes.
+Add each [grounding statement](grounding.py) as an independent construction stream. Pool both sources without labels or source-specific weights for all compiler operations. Keep the 2,048 most frequent construction words plus one shared placeholder. Freeze the map for evaluation and generation. Replace each excluded occurrence separately so token distances survive. Keep poem boundaries outside the stream and reset context between streams. Rebuild all ID-indexed tables when the inventory changes.
 
 [Ex98](../agi2/poyaysis/ex98/NOTES.md) motivates this simplification. It retained internal apostrophes in spellings. For the punctuation-free target, remove an internal apostrophe without splitting the word. Recount the vocabulary after normalization. Results varied by context window and probe. Whole words let us control for fragmentation while we study semantic transfer.
 

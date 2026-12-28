@@ -1,9 +1,7 @@
 """Generate terse word groups first, then rewrite them as independent statements."""
 
-from pathlib import Path
 from random import Random
 
-BUILD = Path(__file__).parent / "build"
 # Each row gives compatible nouns, adjectives, actions, adverbs, emotions
 # and a location preposition. These are loose associations.
 SCENES = [
@@ -244,20 +242,15 @@ def rewrite(kind, raw):
 
 
 def generate():
-    BUILD.mkdir(exist_ok=True)
+    """Yield the same unique statements in construction order on every build."""
     seen = set()
-    statements = []
     size = 0
-    with (BUILD / "raw.tsv").open("w") as raw_file:
-        for kind, raw in raw_groups():
-            sentence = rewrite(kind, raw)
-            if sentence in seen:
-                continue
-            seen.add(sentence)
-            print(kind, raw, sep="\t", file=raw_file)
-            statements.append(sentence)
-            size += len(sentence.split())
-            if size >= 50000:
-                break
-    (BUILD / "grounding.txt").write_text("\n".join(statements) + "\n")
-    return statements
+    for kind, raw in raw_groups():
+        sentence = rewrite(kind, raw)
+        if sentence in seen:
+            continue
+        seen.add(sentence)
+        yield sentence
+        size += len(sentence.split())
+        if size >= 50000:
+            return

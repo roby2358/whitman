@@ -1,4 +1,4 @@
-"""Compile word relations from the indented Leaves of Grass edition."""
+"""Compile word relations from verse and grounding statements."""
 
 import hashlib
 import random
@@ -7,6 +7,9 @@ from collections import Counter
 from pathlib import Path
 
 import numpy as np
+
+from grounding import generate
+from writer import association, local_tables, reference
 
 MODEL = Path(__file__).with_name("weights.npz")
 BANDS = ((1, 1), (1, 5), (6, 16), (1, 64))
@@ -56,8 +59,7 @@ def counts(rows, n, lag):
     return np.bincount(pairs, minlength=n * n).reshape(n, n)
 
 
-def embedding(rows, n):
-    blocks = []
+def bootstrap_tables(rows, n):
     for start, stop in BANDS:
         table = np.zeros((n, n))
         events = []
@@ -69,6 +71,14 @@ def embedding(rows, n):
         if not events:
             raise ValueError("Need longer poems for the lag bands")
         table *= np.mean(events)
+        yield table
+
+
+def project(tables):
+    blocks = []
+    for table in tables:
+        if not table.sum():
+            raise ValueError("Insufficient recurring contexts to compile a relation")
         expected = np.outer(table.sum(1), table.sum(0)) / table.sum()
         score = (
             np.log((table / expected.clip(1e-12)).clip(1)) * table / (table + 5) / 0.35
@@ -82,6 +92,20 @@ def embedding(rows, n):
     _, axes = np.linalg.eigh(m.T @ m)
     projection = axes[:, -256:]
     return m @ projection, projection.T
+
+
+def embedding(rows, n):
+    seed, axes = project(bootstrap_tables(rows, n))
+    q, k = np.split(seed @ axes[:, -2 * RANK:], 2, axis=1)
+    ref = reference(rows)
+    print("Supported histories:", ref["supported"].sum(),
+          "with a shift:", (ref["shift"].sum(1) > 0).sum())
+
+    def tables():
+        yield from local_tables(ref, n)
+        yield association(rows, q @ k.T / np.sqrt(RANK))
+
+    return project(tables())
 
 
 def forecast(e, c, prior):
@@ -114,26 +138,26 @@ def successor_tables(rows, n):
     return np.column_stack((i, j, pairs[i, j])), np.column_stack((keys, frequency))
 
 
+def corpus_digest(path, statements):
+    extra = ("\n".join(statements) + "\n").encode()
+    return hashlib.sha256(path.read_bytes() + extra).hexdigest()
+
+
 def build(path):
     train, test = split(path)
-    calibration, train = train[: len(test)], train[len(test) :]
-    bank = compile_rows(
-        train, calibration, hashlib.sha256(path.read_bytes()).hexdigest()
-    )
+    train = train[len(test) :]  # Reserve development poems as well.
+    statements = list(generate())
+    streams = train + [words(sentence) for sentence in statements]
+    bank = compile_rows(streams, corpus_digest(path, statements))
     np.savez(MODEL, **bank)
     print(
-        len(train),
-        "construction poems,",
-        len(test),
-        "held out,",
-        len(bank["terms"]) - 1,
-        "words",
+        len(train), "construction poems,", len(statements), "grounding statements,",
+        sum(map(len, streams)), "positions,", len(test), "held-out poems,",
+        len(bank["terms"]) - 1, "words",
     )
 
 
-def compile_rows(train, calibration, digest):
-    from model import Model, allocations
-
+def compile_rows(train, digest):
     freq = Counter(w for row in train for w in row)
     terms = ["<unk>"] + [w for w, _ in freq.most_common(2048)]
     n = len(terms)
@@ -152,12 +176,9 @@ def compile_rows(train, calibration, digest):
         "terms": np.array(terms),
         "prior": p,
         "embedding": e,
-        "bands": bands,
+        "association": bands[:, -2 * RANK:],
         "lag": np.array(lag),
-        "weights": np.zeros(5),
     }
-    bank["weights"] = allocations(Model(bank), encode(calibration, terms))
-    print(len(calibration), "calibration poems, allocations", bank["weights"])
     return bank
 
 

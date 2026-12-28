@@ -4,8 +4,8 @@
 
 Whitman is a research project about discovering reusable operations in a
 stream of tokens and compiling them into a transformer. We use Walt
-Whitman’s verse as a working corpus. This first build uses the 2,048 most frequent whole words in the
-construction poems. The attention operations see ordered IDs.
+Whitman’s verse as a working corpus. Whitman uses the 2,048 most frequent whole words in the
+combined corpus. The attention operations see ordered IDs.
 
 ## Run Whitman
 
@@ -71,14 +71,36 @@ Giving a reader enough evidence to recognize the connection is another.
 
 ## How Whitman works
 
-The compiler shuffles poems with seed 97 before fitting the vocabulary.
+The compiler shuffles poems with seed 97 and sets aside development
+and evaluation poems. It pools 93,836 verse words with 50,004 words
+from 7,081 [grounding statements](grounding.py) generated in memory.
+Every stage uses the same 143,840 positions, from vocabulary selection
+through forecast and successor counts. Each poem or sentence starts a
+new stream. No source label reaches the model.
 It lowercases text, joins internal apostrophes, expands & to and, and
 keeps unknown words as positions with ID zero. They cannot be emitted
-or copied. Four bands (1, 1–5, 6–16, 1–64) supply positive PMI factors
-for a shared 256-dimensional embedding. The compiler uses batch
-factorization at this scale. It saves both the band projections and
-four rank-64 conditional forecast maps. Each forecast predicts the same
-destination from a different lag. The longest band also informs invention.
+or copied. The [compiler](compiler.py) first builds a space from lag
+bands 1, 1–5, 6–16 and 1–64. Its long-range scores guide a second
+pass through the combined corpus.
+
+The [writers](writer.py) collect four source-to-ending matrices.
+For each five-word history, find other occurrences with at least
+three aligned known words in common. Exclude the occurrence itself.
+Eight neighbors supply enough support for the local estimates.
+
+| Writer | How a history contributes |
+|---|---|
+| Frame | Favor positions that match across neighbors. Without support use the immediate predecessor if known. |
+| Variation | Favor positions that change. Fall back to uniform over known positions. |
+| Distinction | If a supported history shows a shift in likely endings, divide one vote equally among known positions. Otherwise abstain. |
+| Association | Spread one vote over up to 64 earlier positions by compatibility with the observed ending. |
+
+[Relevance](RELEVANCE.md) explains the shift test. The writers can
+see completed streams during construction. At runtime only the prefix
+is available. Each matrix contributes rank-64 factors of centered,
+shrunk positive PMI. A joint projection gives 256 coordinates per word.
+Four forecasts use that shared space to predict the same destination
+from lags one through four. The association factors also guide invention.
 
 One pointer shares the immediate forecast's query and key factors. It
 allocates 10% to earlier words by compatibility, recency and predecessor
@@ -90,7 +112,7 @@ unrelated occurrences. Learning when to follow a link remains open.
 
 ### Invention
 
-Whitman applies [trial 10](experiments/invention/NOTES.md) after retrieval.
+Whitman allocates probability to absent words after retrieval.
 In `/inspect`, compare `routed` with `output`. Every word in the window
 keeps its routed probability. Whitman divides the remaining mass equally
 between two normalized proposals over absent words.
@@ -102,42 +124,23 @@ between two normalized proposals over absent words.
 A matching two-word suffix contributes up to 25% of that combined
 proposal. Its weight is the smaller of 0.25 and n/(n+32), where n counts
 known successor occurrences outside the visible vocabulary. The compiler
-saves sparse pair and triple counts from construction poems. Rebuild
+saves sparse pair and triple counts from both sources. Rebuild
 older weights with `just build`. The REPL needs no corpus at runtime.
 
 ### Measurements on Leaves of Grass
 
-307 construction poems, 38 calibration poems, 38 evaluation poems.
-Of 9,269 noninitial evaluation words, 7,652 had known IDs. Each
-prediction saw the real preceding words. New means absent from the
-visible window. The final column measures access to those 3,909 words.
+The split reserves 38 poems for development and 38 for evaluation.
+The remaining 307 poems join the grounding statements. Of 9,269 noninitial
+evaluation words, 7,627 had known IDs. Each prediction saw the true
+preceding words.
 
-| Reads | Bits per known word ↓ | Top 1 | Top 32 | New top 32 |
+| Target | Count | Bits per word | Top 1 | Top 32 |
 |---|---:|---:|---:|---:|
-| Forecasts alone | 8.5888 | 12.23% | 54.19% | 29.37% |
-| Add pointer | 8.3350 | 12.64% | 56.18% | 27.83% |
-| Add direct reads | 8.3039 | 12.98% | 56.35% | 27.53% |
-| Add follow-ups | 8.2987 | 13.02% | 56.34% | 27.40% |
-| Add invention (REPL) | 7.5551 | 13.89% | 57.70% | 29.91% |
-| Same reads with calibrated weights | 8.5661 | 14.26% | 54.82% | 21.82% |
+| All known | 7,627 | 7.6397 | 13.43% | 56.96% |
+| In window | 3,741 | 5.0193 | 25.50% | 86.13% |
+| Outside window | 3,886 | 10.1624 | 1.80% | 28.87% |
 
-The calibration comparison fits global votes with one least-squares
-solve on probability residuals, clips negative weights and caps total
-mass at one. It favors repetition. We use the fixed routed weights
-with invention. New-word top-32 access rose from 27.40% to 29.91%,
-while new-word top-1 accuracy fell from 3.12% to 2.10%. Repeat loss
-stayed at 4.9298 bits. The comparison is exploratory because the
-evaluation split also informed the earlier choice of routing weights.
-[Paired generations](experiments/invention/samples.md) show that
-repetitive continuations are still possible.
-
-The recurrent feed-forward processor and automatic discovery of
-routes remain proposals. Research links assume sibling repositories.
-
-- [Ontology](ONTOLOGY.md) defines the state, transformations and processing rules.
-- [Criteria](CRITERIA.md) gives test cases and identifies what remains unverified.
-- [Decisions](DECISIONS.md) records the evidence, alternatives and open proposals.
-
-## License
-
-[MIT](LICENSE) © 2026 Rob Young
+Given that the next word is absent, the conditional loss is 9.0732
+bits. These poems have informed model selection. Generated lines
+can repeat phrases and lose the subject. See [criteria](CRITERIA.md)
+for the separate question of whether a continuation preserves meaning.

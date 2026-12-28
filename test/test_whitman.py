@@ -14,6 +14,15 @@ class Contracts(unittest.TestCase):
         (row,) = encode([["sea", "sand", "sea"]], ["<unk>", "sea"])
         self.assertEqual(row.tolist(), [1, 0, 1])
 
+    def test_grounding(self):
+        from grounding import generate
+
+        sentences = list(generate())
+        self.assertEqual(len(sentences), 7081)
+        self.assertEqual(len(set(sentences)), len(sentences))
+        self.assertEqual(sum(len(words(s)) for s in sentences), 50004)
+        self.assertEqual(sentences, list(generate()))
+
     def test_counts(self):
         c = counts([np.array([1, 0, 2]), np.array([3, 1])], 4, 2)
         self.assertEqual(c.sum(), 1)
@@ -57,19 +66,42 @@ class Contracts(unittest.TestCase):
 
     def test_invention_reference(self):
         from compiler import successor_tables
-        from experiments.invention.study import Trial
 
         with np.load(MODEL) as data:
             bank = dict(data)
-        # Compare compiled counts to the study's independent occurrence lists.
+        # The suffix contributes at most a quarter of the absent-word mass.
         a, b, c, d = 1, 2, 3, 4
         rows = [np.array([a, b, c])] * 50 + [np.array([a, b, d]), np.array([b, 0, c])]
         bank["pairs"], bank["triples"] = successor_tables(rows, len(bank["terms"]))
         model = Model(bank)
-        reference = Trial(bank, rows)
-        for x in ([a, b], [c, a, b], [0], [d, c, b, 0, a, b], [a, b] * 40):
-            expected = list(reference.predictions(np.array(x)))[10]
-            np.testing.assert_allclose(model.predict(x), expected, atol=1e-14)
+        x = np.array([a, b])
+        base, reads = model.inspect(x)
+        routed = combine(base, reads, ROUTED)
+        actual = model.predict(x)
+        model.invention.triples.clear()
+        without = model.predict(x)
+        suffix = np.zeros_like(base)
+        suffix[c], suffix[d] = 50 / 51, 1 / 51
+        expected = 0.75 * without + 0.25 * (1 - routed[x].sum()) * suffix
+        expected[x] = routed[x]
+        np.testing.assert_allclose(actual, expected, atol=1e-14)
+
+    def test_writes(self):
+        from writer import association, local_tables, reference
+
+        rows = [np.array([1, 2, 3, 4, i, i]) for i in [5, 6] * 5]
+        ref = reference(rows)
+        self.assertFalse(reference(rows[:8])["supported"].any())
+        self.assertTrue(ref["supported"][-1])
+        frame, variation, gate = local_tables(ref, 7)
+        self.assertEqual(frame[1, 2], 10)
+        self.assertGreater(variation[5, 5], 0)
+        self.assertAlmostEqual(gate.sum(), 10)
+        np.testing.assert_allclose(gate[1:6, 5], 1)
+        self.assertEqual(gate[6, 5], 0)
+        table = association([np.array([1, 0, 2]), np.array([3])], np.zeros((4, 4)))
+        self.assertEqual(table.sum(), 1)
+        self.assertEqual(table[1, 2], 1)
 
 
 if __name__ == "__main__":

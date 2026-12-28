@@ -13,33 +13,3 @@ check:
 
 evaluate:
     uv run --locked python evaluate.py {{corpus}}
-
-invention step:
-    uv run --locked python -m experiments.invention.study {{corpus}} {{step}}
-
-invention-samples:
-    uv run --locked python -m experiments.invention.samples {{corpus}}
-
-analogy step:
-    uv run --locked python -m experiments.analogy.study {{corpus}} {{step}}
-
-grounding:
-    uv run --locked python -m experiments.grounding.run {{corpus}}
-
-grounding-repl:
-    uv run --locked python -c 'from repl import chat; from experiments.grounding.parts import BUILD; chat(BUILD / "weights.npz")'
-
-grounding-heads:
-    uv run --locked python -m experiments.grounding.heads {{corpus}}
-
-relations:
-    uv run --locked python -m experiments.relations.study {{corpus}}
-
-joint:
-    uv run --locked python -m experiments.relations.joint.study {{corpus}}
-
-span-memory:
-    uv run --locked python -m experiments.span_memory.study {{corpus}}
-
-contrast:
-    uv run --locked python -m experiments.span_memory.contrast.study {{corpus}}

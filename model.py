@@ -30,8 +30,8 @@ class Invention:
     """Reallocate only the routed probability reserved for unseen words."""
 
     def __init__(self, bank):
-        if "pairs" not in bank or "triples" not in bank:
-            raise SystemExit("Missing successor tables. Run just build again.")
+        if "association" not in bank:
+            raise SystemExit("Outdated checkpoint. Run just build again.")
         self.prior = 32 * bank["prior"]
         self.prior[0] = 0
         self.pairs = {}
@@ -43,7 +43,7 @@ class Invention:
             self.triples.setdefault((a, b), {})[c] = n
         # The final pair of band factors addresses lags 1–64.
         width = bank["lag"].shape[-1]
-        q, k = np.split(bank["embedding"] @ bank["bands"][:, -2 * width :], 2, axis=1)
+        q, k = np.split(bank["embedding"] @ bank["association"], 2, axis=1)
         self.topic = (q @ k.T / np.sqrt(width)).astype("f")
 
     def apply(self, prefix, base, routed):
@@ -86,7 +86,6 @@ class Model:
         self.lags = [(q @ k.T / np.sqrt(q.shape[1])).astype("f") for q, k in qk]
         q = qk[0, 0]
         self.unit = q / np.linalg.norm(q, axis=1, keepdims=True).clip(1e-12)
-        self.calibrated = bank["weights"]
         self.invention = Invention(bank)
 
     def pointer(self, x):
@@ -131,16 +130,3 @@ def cases(rows):
         for i in range(1, len(row)):
             if row[i]:
                 yield row[max(0, i - WINDOW) : i], row[i]
-
-
-def allocations(model, rows):
-    """One linear solve for mixture weights minimizing squared probability error."""
-    gram = np.zeros((5, 5))
-    rhs = np.zeros(5)
-    for prefix, target in cases(rows):
-        base, reads = model.inspect(prefix)
-        delta = reads - reads.sum(1, keepdims=True) * base
-        gram += delta @ delta.T
-        rhs += delta[:, target] - delta @ base
-    weights = np.linalg.lstsq(gram, rhs, rcond=None)[0].clip(0)
-    return weights / max(1, weights.sum())
