@@ -103,6 +103,23 @@ class Contracts(unittest.TestCase):
         self.assertEqual(table.sum(), 1)
         self.assertEqual(table[1, 2], 1)
 
+    def test_forward_projection(self):
+        with np.load(MODEL) as bank:
+            model = Model(bank)
+        # Exact EMA intertwiner: incremental update matches batch _ema.
+        vecs = model.forward.uw[np.array([1, 2, 3, 4, 5])]
+        g = model.forward.g_burst
+        s = vecs[0].copy()
+        for v in vecs[1:]:
+            s = (1.0 - g) * s + g * v
+        np.testing.assert_allclose(model.forward._ema(vecs, g), s, atol=1e-12)
+        # Gated arch head: setting arch_weight=0 changes score on >=16-token prefixes.
+        prefix = np.arange(1, 25)
+        s_on = model.forward.score(prefix)
+        model.forward.arch_weight = 0.0
+        s_off = model.forward.score(prefix)
+        self.assertFalse(np.allclose(s_on, s_off))
+
 
 if __name__ == "__main__":
     unittest.main()

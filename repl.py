@@ -7,7 +7,7 @@ import numpy as np
 from compiler import MODEL, words
 from model import ROUTED, Model, combine
 
-HELP = "Enter a prompt, /inspect TEXT, /length 1..512, /seed N, /help or /exit."
+HELP = "Enter a prompt, /inspect TEXT, /length 1..512, /seed N, /arch W, /help or /exit."
 
 
 def inspect(model, prompt):
@@ -59,6 +59,16 @@ def chat(path):
         ):
             length = int(arg)
             print("+ Length", length)
+        elif command == "/arch":
+            try:
+                w = float(arg)
+                if 0.0 <= w <= 2.0:
+                    model.forward.arch_weight = w
+                    print(f"+ Arch weight {w:g}")
+                else:
+                    print("+", HELP)
+            except ValueError:
+                print("+", HELP)
         elif command == "/inspect" and words(arg):
             inspect(model, words(arg))
         elif line.startswith("/") or not words(line):

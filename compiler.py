@@ -157,6 +157,56 @@ def build(path):
     )
 
 
+def forward_operators(rows, e, p, dim=64):
+    """Compile Burst (H_1..12) and Chiral (J_16) forward-projection operators."""
+    # Top-dim coordinates of the embedding, unit-normalized per word, <unk> zeroed.
+    u = e[:, -dim:].astype(np.float64)
+    u = u / np.linalg.norm(u, axis=1, keepdims=True).clip(1e-12)
+    u[0] = 0.0
+    # IDF weights (negative log prior), normalized to mean 1 over known words.
+    idf = -np.log(p.clip(1e-12))
+    idf[0] = 0.0
+    idf /= idf[1:].mean().clip(1e-12)
+    uw = u * idf[:, None]
+
+    # Burst operator H: symmetric short-range thematic covariance (lags 1..12).
+    h_mat = np.zeros((dim, dim), dtype=np.float64)
+    h_total = 0.0
+    for lag in range(1, 13):
+        w = 1.0 / np.sqrt(lag)
+        c = np.zeros((dim, dim), dtype=np.float64)
+        n_pairs = 0
+        for row in rows:
+            if len(row) > lag:
+                a, b = row[:-lag], row[lag:]
+                valid = (a != 0) & (b != 0)
+                if valid.any():
+                    c += uw[a[valid]].T @ u[b[valid]]
+                    n_pairs += int(valid.sum())
+        if n_pairs:
+            h_mat += w * (c / n_pairs)
+            h_total += w
+    if h_total > 0:
+        h_mat /= h_total
+    h_mat = 0.5 * (h_mat + h_mat.T)
+
+    # Chiral operator J_16: skew-symmetric directional sweep at lag 16.
+    c16 = np.zeros((dim, dim), dtype=np.float64)
+    n16 = 0
+    for row in rows:
+        if len(row) > 16:
+            a, b = row[:-16], row[16:]
+            valid = (a != 0) & (b != 0)
+            if valid.any():
+                c16 += uw[a[valid]].T @ u[b[valid]]
+                n16 += int(valid.sum())
+    if n16:
+        c16 /= n16
+    j_mat = 0.5 * (c16 - c16.T)
+
+    return u.astype("f"), idf.astype("f"), h_mat.astype("f"), j_mat.astype("f")
+
+
 def compile_rows(train, digest):
     freq = Counter(w for row in train for w in row)
     terms = ["<unk>"] + [w for w, _ in freq.most_common(2048)]
@@ -169,6 +219,7 @@ def compile_rows(train, digest):
     e, bands = embedding(rows, n)
     lag = [forecast(e, counts(rows, n, k), p) for k in range(1, 5)]
     pairs, triples = successor_tables(rows, n)
+    proj_unit, proj_idf, burst_h, chiral_j = forward_operators(rows, e, p)
     bank = {
         "pairs": pairs,
         "triples": triples,
@@ -178,6 +229,10 @@ def compile_rows(train, digest):
         "embedding": e,
         "association": bands[:, -2 * RANK:],
         "lag": np.array(lag),
+        "proj_unit": proj_unit,
+        "proj_idf": proj_idf,
+        "burst_h": burst_h,
+        "chiral_j": chiral_j,
     }
     return bank
 

@@ -76,6 +76,63 @@ class Invention:
         return result
 
 
+class ForwardProjection:
+    """Exact-intertwiner EMA heads: Burst (H_1..12), Chiral (J_16), and gated Arch."""
+
+    def __init__(self, bank, burst_weight=0.18, chiral_weight=0.06, arch_weight=0.04):
+        if "burst_h" not in bank or "chiral_j" not in bank:
+            raise SystemExit("Outdated checkpoint. Run just build again.")
+        self.burst_weight = burst_weight
+        self.chiral_weight = chiral_weight
+        self.arch_weight = arch_weight
+        u = bank["proj_unit"].astype(np.float64)
+        idf = bank["proj_idf"].astype(np.float64)
+        self.uw = u * idf[:, None]
+        self.burst_map = (bank["burst_h"].astype(np.float64) @ u.T).astype("f")
+        self.chiral_map = (bank["chiral_j"].astype(np.float64) @ u.T).astype("f")
+        self.arch_map = u.T.astype("f")
+        self.g_burst = 1.0 - 2.0 ** (-1.0 / 8.0)
+        self.g_chiral = 1.0 - 2.0 ** (-1.0 / 16.0)
+
+    @staticmethod
+    def _ema(vecs, g):
+        n = len(vecs)
+        if n == 1:
+            return vecs[0]
+        # Exact intertwiner weights: oldest gets (1-g)^(n-1), newest gets g.
+        pows = (1.0 - g) ** np.arange(n - 1, -1, -1, dtype=np.float64)
+        w = pows * g
+        w[0] = pows[0]
+        return w @ vecs
+
+    @staticmethod
+    def _zscore(v):
+        known = v[1:]
+        std = float(known.std())
+        if std < 1e-12:
+            return np.zeros_like(v)
+        out = (v - float(known.mean())) / std
+        out[0] = 0.0
+        return out
+
+    def score(self, x):
+        known = x[x != 0]
+        if not len(known):
+            return 0.0
+        vecs = self.uw[known]
+        total = np.zeros(self.burst_map.shape[1], dtype=np.float64)
+        if self.burst_weight:
+            s_b = self._ema(vecs[-64:], self.g_burst)
+            total += self.burst_weight * self._zscore(s_b @ self.burst_map)
+        if self.chiral_weight:
+            s_c = self._ema(vecs[-64:], self.g_chiral)
+            total += self.chiral_weight * self._zscore(s_c @ self.chiral_map)
+        if self.arch_weight and len(known) >= 16:
+            s_a = vecs[:16].mean(axis=0)
+            total += self.arch_weight * self._zscore(s_a @ self.arch_map)
+        return total
+
+
 class Model:
     def __init__(self, bank):
         self.terms = bank["terms"]
@@ -86,6 +143,7 @@ class Model:
         self.lags = [(q @ k.T / np.sqrt(q.shape[1])).astype("f") for q, k in qk]
         q = qk[0, 0]
         self.unit = q / np.linalg.norm(q, axis=1, keepdims=True).clip(1e-12)
+        self.forward = ForwardProjection(bank)
         self.invention = Invention(bank)
 
     def pointer(self, x):
@@ -103,6 +161,7 @@ class Model:
         score = self.logp.copy()
         for k, token in enumerate(x[::-1][:4]):
             score += self.lags[k][token] / (k + 1)
+        score += self.forward.score(x)
         base = np.exp(score - score.max())
         reads = np.array(
             [self.pointer(x), *routes(x, 1, len(score)), *routes(x, 2, len(score))]
