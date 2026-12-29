@@ -2,7 +2,7 @@
 
 This is the implementation reference for the general processor we want to derive from a corpus. **[D]** marks a designer decision, **[D, unbuilt]** a decided capability still to build, **[P]** a proposal awaiting review and **[T]** a tunable quantity. A proposal describes a mechanism to investigate. It carries no claim that the mechanism works.
 
-**Implemented path.** [Whitman](README.md#how-whitman-works) uses whole words, two passes of evidence construction, a shared embedding, lag forecasts, routed retrieval and an absent-word decoder. The broader contracts below describe research goals. The generator has no general binding solver.
+**Implemented path.** [Whitman](README.md#how-whitman-works) uses whole words, two passes of evidence construction, a shared 256-D embedding, four lag forecasts, routed retrieval, forward-projection EMA heads (Burst, Chiral, and gated Arch), and an absent-word decoder. The broader contracts below describe the target processor. The generator has no general binding solver.
 
 ## §0 Purpose [D]
 
@@ -33,25 +33,9 @@ This is the implementation reference for the general processor we want to derive
 
 ### The processing chain
 
-**Build once.** Split independent streams → freeze the whole-word vocabulary → count declared relationships → factor their score matrices → derive a common embedding from the factors → calculate readouts in that space → estimate continuation profiles on construction prefixes → freeze the build. Charge any retained lookup memory to the build. A recurrent variant also needs value writes, feed-forward maps and later addresses.
+**Build once.** Split independent streams (reserving development and evaluation poems) → pool construction poems with grounding statements → freeze the 2,048-word vocabulary plus `<unk>` → pass-1 lag bands (1, 1–5, 6–16, 1–64) → pass-2 writers (frame, variation, distinction, association) → joint 256-D embedding → four rank-64 lag forecasts → sparse pair and triple successor tables → 64-D forward-projection operators (Burst $H_{1..12}$, Chiral $J_{16}$, IDF weights) → freeze `weights.npz`.
 
-**Repeat for every emitted ID.** Read the prefix → align forecasts on the next position → retrieve earlier occurrences → follow supported links if requested → allocate influence to the reads → propose alternatives → evaluate each tentative extension → combine evidence → apply client constraints → select one ID. Only the chosen extension updates the prefix, bindings and running sums. Decode at the client boundary.
-
-### What the experiments changed
-
-**The next question is how the prefix tells the processor which relationship should control the next word.** A processor can recover the topic and join a phrase smoothly while giving the consequence to the wrong participant. Use opaque IDs for this question. A participant can be any recurring element of a relation. A name is only one example.
-
-| Evidence from the sibling research project | Consequence for Whitman |
-|---|---|
-| [Ex106 and the rank sweep](../agi2/poyaysis/ex106/ex106e/NOTES.md) recovered some missing links. Ordinary neighborhood cosine did even better. | Keep direct scores, row similarity and low-rank reads separate. Measure which distinctions survive each projection. |
-| [Joint construction](../agi2/poyaysis/ex106/ex106f/NOTES.md) supported several relations in one space. Specialist spaces still won individual tasks. | Specify the relations before choosing the shared coordinates. Keep a private-space control at equal vocabulary storage. |
-| [Head studies](../agi2/poyaysis/ex106/HEADS.md) found gains from aligned forecasts, mixed effects from copying and strong performance from suffix memory. | Record what each channel contributes and whether it displaces new possibilities. Count stored examples separately from dense parameters. |
-| [Coherence studies](../agi2/poyaysis/ex107/COHERENCE.md) exposed shortcuts through the immediate join and lexical overlap. | Test recovery of a particular association after holding the local ending and available symbols fixed. |
-| [Profiles](../agi2/poyaysis/ex107/ex107a/NOTES.md) detected literal copying. [The fuzzy solver](../agi2/poyaysis/ex108/NOTES.md) improved topic scores over direction alone but lost to the original generator on that measure. | Treat correspondence as evidence for individual decisions. Test whether the output actually advances the requested relation. |
-
-[Ex106q](../agi2/poyaysis/ex106/ex106q/NOTES.md) separates width from composition. Sixteen parallel reads recovered an earlier pairing after a delay in 245 of 256 complete fixtures. They recovered its two-link consequence in none. Routing two reads through earlier results raised the latter count to 247. Eight reads with the same routing passed 249. Yet the intended delayed consequence was the highest-probability word in zero of 1,024 individual trials. The fixture supplied the lookup algorithm and left the desired depth unspecified in the input. It showed that the operation was available. Whether the prefix can select it remains open.
-
-The corpus measurements above use TinyStories. The exchange fixtures use sampled IDs. [The Whitman demonstration](../agi2/poyaysis/ex106/ex106c/NOTES.md) used the entire literary corpus. Its neighborhoods and samples motivate tests on reserved poems. They supply no held-out verse result. The combined architecture below is a proposal.
+**Repeat for every emitted ID.** Read the prefix (257-word window) → compute base forecast (prior + lags 1–4 + z-scored Burst/Chiral/Arch forward projection) → run pointer and two-step successor routes at lags 1 and 2 → combine base and routed reads → reallocate unseen-word mass (Invention) → apply client sampling policy (halve last 8 positions, top-32) → select one ID. Decode at the client boundary.
 
 ## §1 Entities
 
@@ -390,155 +374,88 @@ For example, the last row could score a continuation d by
 $B[(h,e),d]=\log P(d\mid h,e)-\log P(d\mid h)$
 with local context h, retrieved evidence e and declared smoothing. Nothing requires e to have a human-readable name. A may be a family of relations with different shapes. Record the information each one consumes and produces.
 
-### Candidate compiler for whole words [P]
+### Compiled architecture for whole words
 
-Start with a compact vocabulary readout. It lets us inspect the effect of a relation before introducing residual writes or a feed-forward loop. The [ex97 compiler](../agi2/poyaysis/ex97/compile_model.py) remains a reference for those additional mechanisms. Its parameters describe a separate configuration.
+#### Build the token inventory
+
+Separate poems before counting words. Remove editorial material, lowercase the verse, join internal apostrophes, expand `&` to `and`, and normalize runs of whitespace and line breaks to one space. Treat punctuation between words as a boundary so adjacent words cannot fuse. Drop punctuation from the normalized text. Split on spaces and discard empty fields. For example, `Ocean, beach!\nField.` gives `ocean beach field` and exactly three IDs.
+
+Add each [grounding statement](grounding.py) as an independent construction stream. Pool both sources without labels or source-specific weights for all compiler operations. Keep the 2,048 most frequent construction words plus one shared placeholder (ID 0). Freeze the map for evaluation and generation. Replace each excluded occurrence separately so token distances survive. Keep poem boundaries outside the stream and reset context between streams. Rebuild all ID-indexed tables when the inventory changes.
 
 #### Derive the space from the relations
 
-Use row embeddings. Denote counts by $C_h$, a strictly positive row distribution by $A_h$ and its row-centered log by $S_h$. Earlier experiments also use A for raw evidence. Record the representation of each matrix explicitly. In [ex106b](../agi2/poyaysis/ex106/ex106b/heads.py), each lag contributes equal total weight within its band. Shrink positive PMI by $c/(c+5)$, divide by 0.35 and take row softmax. The four bands are 1, 1–5, 6–16 and 1–64. These supplied bands initialize association. The second pass uses frame, variation, window eligibility and association as defined in [the writer](writer.py). Each admitted observation supplies unit mass, independently of the number of eligible positions. Refit the shared projection on those four matrices.
+Use row embeddings. Denote counts by $C_h$, a strictly positive row distribution by $A_h$ and its row-centered log by $S_h$. In pass one, each lag contributes equal total weight within its band across four bands: 1, 1–5, 6–16 and 1–64. Shrink positive PMI by $c/(c+5)$, divide by 0.35 and center rows. Pass two uses frame, variation, distinction and association as defined in [the writer](writer.py). Each admitted observation supplies unit mass, independently of the number of eligible positions. Refit the shared projection on those four matrices.
 
-For $S_h\approx U_h\Sigma_h V_h^\top$, calculate $Q_h=d^{1/4}U_h\Sigma_h^{1/2}$ and $K_h=d^{1/4}V_h\Sigma_h^{1/2}$. Stack the factor columns in $M=[Q_1,K_1,\ldots,Q_H,K_H]$. With the leading w right singular vectors R of M, set $E=MR$. Split $R^\top$ into per-head blocks $W_{Q,h}$ and $W_{K,h}$. Report the effects of rank d and shared width w separately. A subsequent bilinear readout in frozen E can only use its column space.
+For $S_h\approx U_h\Sigma_h V_h^\top$, calculate $Q_h=d^{1/4}U_h\Sigma_h^{1/2}$ and $K_h=d^{1/4}V_h\Sigma_h^{1/2}$. Stack the factor columns in $M=[Q_1,K_1,\ldots,Q_H,K_H]$. With the leading $w=256$ right singular vectors $R$ of $M$, set $E=MR$. Split $R^\top$ into per-head blocks $W_{Q,h}$ and $W_{K,h}$.
 
-Keep the following operator available, either as factors or as a materialized matrix.
+Keep the following operator available, either as factors or as a materialized matrix:
 
 $$
 T_h=W_{Q,h}W_{K,h}^\top/\sqrt d,\qquad s_h(x,y)=xT_h y^\top .
 $$
 
-Here x and y are embedding rows. The row $xT_h$ describes a transformed query. The vector $xT_h E^\top$ scores possible vocabulary entries. A softmax over these entries has a different meaning from attention over source positions. An operator $T_h$ earns an intertwining claim only through R-10 with a specified map F and operations. A high cosine alone cannot establish commutation.
+Here $x$ and $y$ are embedding rows. The row $xT_h$ describes a transformed query. The vector $xT_h E^\top$ scores possible vocabulary entries. An operator $T_h$ earns an intertwining claim only through R-10 with a specified map $F$ and operations. A high cosine alone cannot establish commutation.
 
 #### Align forecasts at one destination
 
-[Ex106n](../agi2/poyaysis/ex106/ex106n/NOTES.md) refits four rank-64 interactions in the frozen width-256 space. At next position t, the lag-k head reads the occurrence at $t-k$ and predicts the ID at t. The lag is part of the relation. The 1–64 association head above answers a different question.
+Refit four rank-64 interactions in the frozen width-256 space. At next position $t$, the lag-$k$ head reads the occurrence at $t-k$ and predicts the ID at $t$.
 
-For a smoothed construction prior p and lag counts $C_k$, project $\log(1+C_k(i,j)/(32p_j))$ after subtracting its p-weighted row mean. Fit row and column factors in E by weighted least squares and rank truncation as in [ex106m](../agi2/poyaysis/ex106/ex106m/study.py). A candidate forecast is
+For a smoothed construction prior $p$ and lag counts $C_k$, project $\log(1+C_k(i,j)/(32p_j))$ after subtracting its $p$-weighted row mean. Fit row and column factors in $E$ by weighted least squares and rank truncation. The base forecast is
 
 $$
 \ell_t(j)=\log p_j+\sum_{k\in\{1,2,3,4\},\ t-k\ \mathrm{visible}} k^{-1} E_{x_{t-k}} T^{\mathrm{lag}}_k E_j^\top .
 $$
 
-Add the prior once. With no available lag the forecast is the prior. The runtime retains only the association projection alongside the forecasts. Correspondence probes would require retaining the other projections. When both sets are used, count both. A direct suffix table is a strong independent reference. If used at inference it becomes an additional memory with a declared fallback.
+Add the prior once. With no available lag the forecast is the prior. The runtime retains the association projection alongside the forecasts.
 
-#### Decide when to retrieve
+#### Retrieve and follow links
 
-A pointer first distributes mass over earlier occurrences. Aggregate repeated destinations by ID. A separate gate $g\in[0,1]$ sets the total copy mass in $(1-g)P_{\mathrm{vocab}}+gP_{\mathrm{copy}}$. Set g to zero for an empty eligible source set. An induction read votes for a past cue's successor. A pointer may vote for the source itself. A binding supplies a reason to choose among competing sources. Preserve the source addresses until after inspection.
+A pointer distributes mass over earlier occurrences in the 257-word window using the immediate forecast's query/key compatibility, recency, and predecessor similarity. Aggregate repeated destinations by ID. For the last two cues, direct reads vote for earlier successors, and two dependent reads follow those successors once more.
 
-Test whether evidence for a specific supported link can control g. A fixed mass is the comparison. Never use whether the **observed future** repeats as a gate input. New words may need probability even when a familiar source is available.
-
-#### Follow a retrieved relationship
-
-Suppose a prefix associates a with x and x with u. An immediate query about a can return x. A second read can use that x to recover u, even if the second link appeared earlier in the passage. Both reads occur before emission. Repeating the original query over the same unchanged state cannot implement this dependency by itself.
-
-Let $r_1(z)$ be the first read's mass on key z. Let $P_p(j\mid z)$ be the distribution of eligible successors of z in the visible prefix p, with an all-zero row for an unsupported key. The supplied successor route is
+Let $r_1(z)$ be the first read's mass on key $z$, and $P_p(j\mid z)$ the distribution of eligible successors of $z$ in the visible prefix $p$ (all-zero for an unsupported key). The successor route is
 
 $$
 r_2(j)=\sum_z r_1(z)P_p(j\mid z).
 $$
 
-Split each key's mass among its own eligible occurrences. If only half the first read has a supported continuation, the second read returns half the mass. Preserve that shortfall. Keep occurrence provenance when merging by token would conflate two bindings. Ex106q grouped by ID, so it could still mix incompatible uses.
-
-For a proposed gate, let $g_i$ be nonnegative allocations summing to at most one. With each read carrying at most unit mass, one conservative combination is
+For channel weights $g_i$ summing to at most one, the routed distribution is
 
 $$
-P(j)=\left(1-\sum_i g_i\sum_z r_i(z)\right)P_{\mathrm{vocab}}(j)+\sum_i g_i r_i(j).
+P_{\mathrm{routed}}(j)=\left(1-\sum_i g_i\sum_z r_i(z)\right)P_{\mathrm{vocab}}(j)+\sum_i g_i r_i(j).
 $$
 
-Unused mass returns to the forecast. Measure both the change in preference between designated rivals and the rank of the intended word across the vocabulary. A small vote can change the former while leaving a different word first. Retain the ungated forecast as a control.
+Unused mass returns to the forecast. Preserve occurrence provenance when testing bindings so repeated IDs do not conflate distinct links.
 
-**First candidate [P].** On construction examples, group prefixes by visible query cues, support and ambiguity. Compare the observed continuations under the forecast, direct read and composed read. Estimate the channel weights from these groups with a declared fallback for sparse evidence. Freeze them before evaluation. A cue may specify the requested operation in a controlled fixture. A stream with no such cue may support several readings. No feed-forward implementation or particular head count is assumed.
+#### Forward projection
 
-#### Score a tentative extension
+Three exact-intertwiner heads operate in the top 64 coordinates of $E$ (unit-normalized per word, `<unk>` zeroed), weighted by normalized IDF ($-\log p$, mean 1 over known words):
 
-For call X and proposed answer Y, form one score per band:
+- **Burst ($H_{1..12}$, half-life 8, weight 0.18):** Symmetric short-range covariance compiled over lags 1–12 with $1/\sqrt{\text{lag}}$ weighting; queried by an exact-intertwiner EMA over the last 64 known tokens.
+- **Chiral ($J_{16}$, half-life 16, weight 0.06):** Skew-symmetric directional drift operator compiled from lag-16 transitions; queried by an exact-intertwiner EMA over the last 64 known tokens.
+- **Opening Arch (weight 0.04, gated on $\ge 16$ known tokens):** Mean of the first 16 known tokens' IDF-weighted vectors, scored directly against the unit-normalized vocabulary vectors.
+
+Each active head's vocabulary scores are z-scored over known words (`<unk>` zeroed), scaled by its weight, and added directly to the base forecast logits $\ell_t$ before softmax.
+
+#### Absent-word decoder (Invention)
+
+Every word in the visible 257-word window keeps its routed probability. The remaining probability mass is reallocated over unseen vocabulary words by combining two normalized proposals equally:
+
+- Softened base forecast ($P_{\mathrm{vocab}}^{0.6}$, which already includes forward projection) multiplied by the exponential of the mean long-band association score from positions 5–64 back.
+- Smoothed successor counts for the last word (32 prior observations).
+
+A matching two-word suffix contributes up to 25% of the combined unseen-word proposal, weighted by $\min(0.25, n/(n+32))$ where $n$ counts known unseen successors.
+
+During generation (but not evaluation), the client halves the probability of words in the last 8 positions and samples from the top 32.
+
+#### Score a tentative extension [P]
+
+For call $X$ and proposed answer $Y$, form one score per band:
 
 $$
 c_h(X,Y)=\cos\big(\mathrm{mean}(XT_h),\mathrm{mean}(YT_h)\big).
 $$
 
-X and Y contain rows of E. Pool over positions before comparing, with a declared zero-vector fallback. Mean and coordinate-wise maximum both discard order. Maximum also depends on the coordinate basis. The directed join instead averages $xT_h y^\top$ over pairs straddling the cut at each eligible lag and averages the eligible lags.
-
-[Ex108](../agi2/poyaysis/ex108/solver.py) computed genuine and shifted profiles from 24-word calls for each answer length 1–12. Its semantic term rewards rising percentiles until they saturate. Its separate exclusion term attenuates extreme average similarity. Each term multiplies a candidate's weight before normalization. These are soft preferences. Keep client prohibitions separate. A search can only choose candidates it receives, so inspect the full vocabulary before attributing a failure to ranking.
-
-### Text adapter and recurrent reference
-
-#### Build the token inventory
-
-Separate poems before counting words. Remove editorial material, lowercase the verse and normalize runs of whitespace and line breaks to one space. Treat punctuation between words as a boundary so adjacent words cannot fuse. Drop punctuation from the normalized text. Split on spaces and discard empty fields. For example, `Ocean, beach!\nField.` gives `ocean beach field` and exactly three IDs.
-
-Add each [grounding statement](grounding.py) as an independent construction stream. Pool both sources without labels or source-specific weights for all compiler operations. Keep the 2,048 most frequent construction words plus one shared placeholder. Freeze the map for evaluation and generation. Replace each excluded occurrence separately so token distances survive. Keep poem boundaries outside the stream and reset context between streams. Rebuild all ID-indexed tables when the inventory changes.
-
-[Ex98](../agi2/poyaysis/ex98/NOTES.md) motivates this simplification. It retained internal apostrophes in spellings. For the punctuation-free target, remove an internal apostrophe without splitting the word. Recount the vocabulary after normalization. Results varied by context window and probe. Whole words let us control for fragmentation while we study semantic transfer.
-
-#### Ex97 reference · Build the semantic space
-
-[The compiler](../agi2/poyaysis/ex97/compile_model.py) builds two views of the same tokens. Let $p_j$ be the smoothed frequency of j as a successor. For any count matrix C, write $C_{i+}$ for the row total.
-
-| View | Observation | Score before factorization |
-|---|---|---|
-| Immediate continuation | $C_{ij}$ counts j directly after i | Smoothed log lift $\log[(C_{ij}+\alpha p_j)/((C_{i+}+\alpha)p_j)]$ |
-| Topical association | $M_{ij}$ sums inverse-lag weights over TOPIC_LAGS and adds the reverse direction | Positive pointwise mutual information relative to the successor prior, $\max(0,\log[M_{ij}/(M_{i+}p_j)])$, with numerical smoothing |
-
-The first view asks what follows i more often than the base rate predicts. The second asks what occurs nearby in either direction. The topical score uses a successor prior, so it can differ from textbook PMI computed using M's column marginal.
-
-Here $\alpha$ is LIFT_SUPPORT. Center the local scores within rows. Apply a seeded range sketch, QR and a small singular value decomposition (SVD) to each view. The embedding uses normalized rows of $U\sqrt{\Sigma}$. Its registers hold local behavior, topical association, space for a structural write, and boundary and strength signals. A separate topic table discounts frequent tokens. At each occurrence, the predecessor can shift the topic by the supported difference between the successor centroids of the longer and shorter suffixes.
-
-#### Ex97 reference · Build the attention addresses
-
-**A score matrix specifies how to find evidence.** It is distinct from the normalized attention weights over the particular positions available at inference.
-
-| Operator | Query row | Key column | Reference score |
-|---|---|---|---|
-| Short | Observed suffix up to SHORT | Possible successor ID | $\log(1+C)$, with longer suffix evidence mixed by support |
-| Long | Current destination ID | Earlier source ID | $\log(1+C)$ for directed pairs through PAIR_LIMIT, transposed into query order |
-| Bridge | Current ID and prefix-derived topic query | Candidate endpoint ID | Log support of the endpoint pair plus compatibility with its continuation key |
-
-For short relations, revisiting a row changes its entire contribution. Given old and new score rows $a$ and $b$, update
-
-$$
-G \leftarrow G-a^\top a+b^\top b.
-$$
-
-For the long relation, accumulate pair counts by batch, then sum the finalized score blocks' Gram matrices. Marginal-dependent scores such as PMI can change even in untouched rows when the corpus grows. An incremental PMI variant must update those dependencies or freeze its reference marginals and report the approximation.
-
-**[P] PMI address experiment.** Hold the occurrence counts, rank, eligibility, value targets and evaluation cases fixed. Compare the reference score with signed and positive PMI. For positive cells the unsmoothed score is $\log(C_{ij}C_{++}/(C_{i+}C_{+j}))$. Declare smoothing or masking for zero cells before factoring. The reference compiler's optional signed score uses $\log(1+C_{ij})-\log(1+C_{i+}C_{+j}/C_{++})$. Its positive variant clips below zero. Report which convention produced the factors.
-
-Let $H=I-\mathbf{1}\mathbf{1}^\top/n$ center the n possible keys. Extract the leading eigenvectors Z of $HGH$ at build time. When $G=A^\top A$, these are right singular directions of $AH$. For key width r, the factorization
-
-$$
-Q=r^{1/4}AZ,\qquad K=r^{1/4}Z,\qquad
-QK^\top/\sqrt r=AZZ^\top
-$$
-
-approximates the centered scores. This is incremental accumulation of sufficient statistics followed by a spectral solve. The singular vectors stay fixed during generation. The bridge uses compact destination keys with exact sparse conditional frequencies as values. It does not factor its middle-token values.
-
-#### Compile the writes, feed-forward layers and recurrence
-
-**A value specifies what the selected evidence contributes.** Use the actual first-pass attention maps on construction prefixes. Regress the next occurrence's topic coordinates jointly on the current state and both retrieved pools. Retain the pool coefficients, scale their writes by measured energy and reserve a structural write in the short head. The current state already travels through the residual path.
-
-For a design matrix X and target Y, a direct ridge solve with regularization RIDGE uses
-$W=(X^\top X+\lambda I)^{-1}X^\top Y$. Accumulate products and solve the linear system. The targets differ across compilation steps.
-
-| Projection | Input X | Target Y |
-|---|---|---|
-| Topical messages | Current and retrieved states | Next token's topical embedding |
-| Later addresses | Normalized state after the first write and feed-forward update | The initial short and long queries and keys |
-| Vocabulary readout | Normalized state after the complete loop | Smoothed successor log-lift row of the current ID |
-
-The **feed-forward update** acts separately at each position. Construct a feature matrix P from leading right singular directions of the content embedding and identity directions on the structural registers. Pair each detector with its negative. For normalized row h the write is
-
-$$
-\operatorname{FF}(h)=g_+\operatorname{ReLU}(hP)P^\top
-+g_-\operatorname{ReLU}(-hP)P^\top.
-$$
-
-The gains come from FF_POS and FF_NEG. Both signs matter. Unequal magnitudes let a positive activation and a negative activation of equal size have different effects. The reference passes share the value, output and feed-forward maps. Later addressing reads the updated residual. The later long map also reweights earlier occurrences by trace compatibility.
-
-#### Construct and emit a continuation
-
-[The loop](../agi2/poyaysis/ex97/model.py) combines the vocabulary projection and log prior with topical similarity, directional continuation, retrieved transition differences and the bridge vote. It restores the total vocabulary mass before mixing with the copy channel. The pointer compares a query with split keys carrying the previous and current source states. Its distribution over source positions and the total mass assigned to copying are separate quantities.
-
-Accumulate copy contributions for each ID and combine them with the vocabulary scores. Each selected ID advances the stream by one word position. The client renders successive entries separated by one space. No spelling completion step is needed. Measure any role or experience intervention separately from the core.
+$X$ and $Y$ contain rows of $E$. Pool over positions before comparing, with a declared zero-vector fallback. The directed join averages $xT_h y^\top$ over pairs straddling the cut at each eligible lag. Keep soft semantic preferences separate from explicit client prohibitions.
 
 ## §4 Rules
 
@@ -732,16 +649,9 @@ verify that the loaded lexical inventory agrees with the embedding IDs
 *Serves:* G-2, G-4
 ```text
 declare the relation families, vocabulary, weighting and dimensions
-for the joint build
-    factor each relation and record its direct rank-limited approximation
-    project the concatenated factors onto shared vocabulary coordinates
-    verify each read again after sharing
-for the ex97 reference
-    count directed successors and weighted topical neighbors separately
-    derive the prior, smoothed successor lift and positive topical scores
-    factor both views and allocate distinct residual registers
-    compile predecessor-dependent shifts from successor centroids
-    leave an unsupported shift at zero
+factor each relation and record its direct rank-limited approximation
+project the concatenated factors onto shared vocabulary coordinates
+verify each read again after sharing
 ```
 
 ### R-18 · Factor addresses from accumulated statistics [D method, P weighting]
@@ -857,33 +767,30 @@ The compiler receives construction streams. The generator sees frozen parameters
 
 ## §6 Numbers [T]
 
-*Serves:* G-4. Vocabulary settings follow ex98. The compact study uses shared width 256, head rank 64 and four forecast lags. Its 24-word calls, 12-word answers and 32 proposals are experimental settings. The residual dimensions and other values below are starting points from [ex97](../agi2/poyaysis/ex97/NOTES.md). Count every offset, window and draw in word positions, including unknown occurrences. Recheck these ranges because the same number of words spans more text than the earlier pieces.
+*Serves:* G-4. Current SOTA build and inference parameters. Count every offset, window and draw in word positions, including unknown occurrences.
 
 | Name | Value | Unit or meaning |
 |---|---:|---|
 | WORD_LIMIT | 2048 | Retained construction words |
 | V | 2049 | Retained words plus the shared unknown ID |
-| D | 128 | Residual coordinates |
-| HEAD_WIDTH | 64 | Query and key coordinates |
-| SHORT | 2 | Maximum suffix length in tokens |
-| PAIR_LIMIT | 256 | Maximum directed lag in tokens |
-| WINDOW | PAIR_LIMIT + 1 | Visible positions including the current one |
-| PASSES | 2 | Sequence passes |
-| TRANSITION_RANK | 32 | Transition coordinates |
-| RECENT_DECAY | 0.96 | Retained fraction per token |
-| OPENING_LIMIT | 16 | Prompt tokens in the opening trace |
-| BUILD_SEED | 97 | Construction split and sketch seed |
-| TOPIC_LAGS | 2–16 | Inclusive token offsets, weighted by inverse distance |
-| LIFT_SUPPORT | 8 | Prior observations for successor lift |
-| LOCAL_WIDTH | 80 | Local embedding coordinates |
-| TOPIC_WIDTH | 24 | Topical embedding coordinates |
-| STRUCTURE_WIDTH | 16 | Reserved short-head write coordinates |
-| SIGNAL_WIDTH | 8 | Boundary and strength coordinates |
-| FF_CONTENT | 40 | Leading content directions paired with their negatives |
-| FF_POS | 0.2 | Positive activation gain |
-| FF_NEG | −0.05 | Negative detector gain |
-| RIDGE | 10 | Diagonal regularization in message, address and readout solves |
-| DRAW_LENGTH | 96 | Requested word positions per draw |
+| EMBED_WIDTH | 256 | Shared vocabulary embedding coordinates |
+| HEAD_RANK | 64 | Per-relation and per-lag factor rank |
+| FORECAST_LAGS | 1–4 | Aligned destination forecast lags |
+| WINDOW | 257 | Visible prefix positions for routing and invention |
+| ROUTED | 0.10, 0.06, 0.01, 0.01, 0.01 | Pointer, direct, and follow-up read weights |
+| PROJ_DIM | 64 | Forward-projection subspace dimension |
+| EMA_WINDOW | 64 | Recent known tokens fed to Burst and Chiral EMAs |
+| BURST_HALF_LIFE | 8 | Burst EMA half-life in tokens |
+| CHIRAL_HALF_LIFE | 16 | Chiral EMA half-life in tokens |
+| ARCH_GATE | 16 | Minimum known tokens and opening span for Arch |
+| BURST_WEIGHT | 0.18 | Burst head z-scored logit scale |
+| CHIRAL_WEIGHT | 0.06 | Chiral head z-scored logit scale |
+| ARCH_WEIGHT | 0.04 | Opening Arch z-scored logit scale |
+| PRIOR_SUPPORT | 32 | Prior observations for lag forecasts and local smoothing |
+| REPEAT_PENALTY | 0.5 | Sampling multiplier on the last 8 positions |
+| TOP_K | 32 | Sampling candidate truncation |
+| BUILD_SEED | 97 | Construction split seed |
+| DRAW_LENGTH | 48 | Default word positions per REPL draw |
 
 ## §7 Interface [P]
 
