@@ -51,7 +51,7 @@ class Contracts(unittest.TestCase):
         with np.load(MODEL) as bank:
             model = Model(bank)
         for ids in [[], [0], [1], [1, 2, 1], [0, 1, 2, 0] * 100]:
-            p = combine(*model.inspect(ids), ROUTED)
+            p = combine(*model.inspect(ids), model.routed)
             output = model.predict(ids)
             self.assertEqual(output[0], 0)
             self.assertAlmostEqual(output.sum(), 1)
@@ -76,7 +76,7 @@ class Contracts(unittest.TestCase):
         model = Model(bank)
         x = np.array([a, b])
         base, reads = model.inspect(x)
-        routed = combine(base, reads, ROUTED)
+        routed = combine(base, reads, model.routed)
         actual = model.predict(x)
         model.invention.triples.clear()
         without = model.predict(x)
@@ -127,6 +127,65 @@ class Contracts(unittest.TestCase):
         model.forward.copy_weight = 0.50
         s_copy = model.forward.score(np.array([cid]))
         self.assertAlmostEqual(s_copy[cid] - s_no_copy[cid], 0.50, places=6)
+
+    def test_event_read(self):
+        with np.load(MODEL) as bank:
+            m_off = Model(bank, event_weight=0.0)
+            m_on = Model(bank, event_weight=0.20)
+            for bad in (-0.1, 0.81, float("nan"), float("inf")):
+                with self.assertRaises(ValueError):
+                    Model(bank, event_weight=bad)
+
+        # Config isolation & disabled-mode 6-row contract
+        self.assertEqual(m_off.routed[-1], 0.0)
+        self.assertEqual(m_on.routed[-1], 0.20)
+        rng = np.random.default_rng(97)
+        x = rng.choice(np.arange(1, len(m_on.terms)), 128, replace=False)
+        x[-17] = x[-49] = x[-1]
+        b, d = int(x[-16]), int(x[-48])
+        x_x, x_y = x.copy(), x.copy()
+        x_x[-2], x_y[-2] = x[-18], x[-50]
+
+        _, reads_off = m_off.inspect(x_x)
+        self.assertEqual(reads_off.shape[0], 6)
+        self.assertEqual(reads_off[5].sum(), 0.0)
+        np.testing.assert_allclose(reads_off[0], m_off.pointer(x_x), atol=1e-12)
+
+        # Paired-cue reversal with event_weight=0.20
+        px = m_on.predict(x_x)
+        py = m_on.predict(x_y)
+        self.assertGreater(px[b], px[d])
+        self.assertGreater(py[d], py[b])
+        for p in (px, py):
+            self.assertAlmostEqual(float(p.sum()), 1.0, places=10)
+            self.assertEqual(p[0], 0.0)
+            self.assertTrue(np.all(p >= 0.0))
+
+        # Causal Zero r and Swap r via event_decode()
+        rx, mx, ax = m_on.event_state(x_x)
+        ry, my, ay = m_on.event_state(x_y)
+        self.assertGreater(mx, 0.99)
+        self.assertGreater(ax, 0.99)
+        ev_zero = m_on.event_decode(x_x, np.zeros_like(rx), mx)
+        self.assertAlmostEqual(ev_zero[b], ev_zero[d], places=12)
+        ev_swap = m_on.event_decode(x_x, ry, mx)
+        self.assertGreater(ev_swap[d], ev_swap[b])
+
+        # Conflict attenuation: same cue X before both As
+        x_conf = x_x.copy()
+        x_conf[-50] = x_conf[-18]
+        _, mc, ac = m_on.event_state(x_conf)
+        self.assertGreater(mc, 0.99)
+        self.assertLess(ac, 0.85)
+        _, reads_conf = m_on.inspect(x_conf)
+        self.assertLess(float(reads_conf[5].sum()), mc)
+
+        # Structural abstention on short / unknown queries
+        for short in ([], [1, 2], [1, 2, 0], [1, 0, 2]):
+            r0, m0, a0 = m_on.event_state(short)
+            self.assertEqual(m0, 0.0)
+            self.assertEqual(a0, 0.0)
+            self.assertTrue(np.all(r0 == 0.0))
 
 
 if __name__ == "__main__":

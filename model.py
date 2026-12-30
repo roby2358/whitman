@@ -3,8 +3,19 @@
 import numpy as np
 
 WINDOW = 257
-# Pointer, direct and follow-up at the latest cue, then at the previous cue.
-ROUTED = np.array([0.10, 0.06, 0.01, 0.01, 0.01])
+# Pointer, direct and follow-up at the latest cue, at the previous cue, then event read.
+ROUTED = np.array([0.10, 0.06, 0.01, 0.01, 0.01, 0.20])
+EVENT_BETA = 20.0
+EVENT_SINK = 32.0
+EVENT_GAMMA = 20.0
+EVENT_EPS = 1e-12
+
+
+def _softmax(logits):
+    z = np.asarray(logits, dtype=np.float64)
+    z = z - np.max(z)
+    e = np.exp(z)
+    return e / e.sum()
 
 
 def routes(x, lag, size):
@@ -149,7 +160,9 @@ class ForwardProjection:
 
 
 class Model:
-    def __init__(self, bank):
+    def __init__(self, bank, event_weight=0.0):
+        if not np.isfinite(event_weight) or not (0.0 <= event_weight <= 0.80):
+            raise ValueError("event_weight must be finite and in [0.0, 0.80]")
         self.terms = bank["terms"]
         self.index = dict(zip(self.terms, range(len(self.terms))))
         self.logp = np.log(bank["prior"])
@@ -158,8 +171,52 @@ class Model:
         self.lags = [(q @ k.T / np.sqrt(q.shape[1])).astype("f") for q, k in qk]
         q = qk[0, 0]
         self.unit = q / np.linalg.norm(q, axis=1, keepdims=True).clip(1e-12)
+        emb = bank["embedding"].astype(np.float64)
+        self.event_unit = emb / np.linalg.norm(emb, axis=1, keepdims=True).clip(1e-12)
+        self.event_unit[0] = 0.0
+        self.event_weight = float(event_weight)
+        self.routed = ROUTED.copy()
+        self.routed[-1] = self.event_weight
         self.forward = ForwardProjection(bank)
         self.invention = Invention(bank)
+
+    def event_state(self, x):
+        """Pass 1: two-token cosine occurrence read writing (r, m, a)."""
+        x = np.asarray(x[-WINDOW:], dtype=int)
+        dim = self.event_unit.shape[1]
+        if len(x) < 3 or not x[-1] or not x[-2]:
+            return np.zeros(dim, dtype=np.float64), 0.0, 0.0
+        left, center, succ = x[:-2], x[1:-1], x[2:]
+        valid = (left != 0) & (center != 0) & (succ != 0)
+        if not valid.any():
+            return np.zeros(dim, dtype=np.float64), 0.0, 0.0
+        left, center, succ = left[valid], center[valid], succ[valid]
+        e = self.event_unit
+        c = (e[left] @ e[x[-2]]) + (e[center] @ e[x[-1]])
+        logits = np.empty(len(c) + 1, dtype=np.float64)
+        logits[0] = EVENT_SINK
+        logits[1:] = EVENT_BETA * c
+        w = _softmax(logits)[1:]
+        m = float(w.sum())
+        if m <= EVENT_EPS:
+            return np.zeros(dim, dtype=np.float64), 0.0, 0.0
+        r = w @ e[succ]
+        a = min(1.0, float(np.linalg.norm(r / m)))
+        return r, m, a
+
+    def event_decode(self, x, r, m):
+        """Pass 2: decode intermediate state (r, m) over unique known prefix IDs."""
+        x = np.asarray(x[-WINDOW:], dtype=int)
+        ev = np.zeros(len(self.terms), dtype=np.float64)
+        ids = np.unique(x[x != 0])
+        if m <= EVENT_EPS or not len(ids):
+            return ev
+        query = np.asarray(r, dtype=np.float64) / m
+        if float(np.linalg.norm(query)) <= EVENT_EPS:
+            ev[ids] = 1.0 / len(ids)
+            return ev
+        ev[ids] = _softmax(EVENT_GAMMA * (self.event_unit[ids] @ query))
+        return ev
 
     def pointer(self, x):
         if not len(x) or not x[-1]:
@@ -178,14 +235,22 @@ class Model:
             score += self.lags[k][token] / (k + 1)
         score += self.forward.score(x)
         base = np.exp(score - score.max())
+        ptr = self.pointer(x)
+        if self.event_weight > 0.0:
+            r, m, a = self.event_state(x)
+            m_eff = 0.0 if m <= EVENT_EPS else m
+            ptr = (1.0 - m_eff) * ptr
+            ev = (m_eff * a * a) * self.event_decode(x, r, m_eff)
+        else:
+            ev = np.zeros(len(score), dtype=np.float64)
         reads = np.array(
-            [self.pointer(x), *routes(x, 1, len(score)), *routes(x, 2, len(score))]
+            [ptr, *routes(x, 1, len(score)), *routes(x, 2, len(score)), ev]
         )
         return base / base.sum(), reads
 
     def predict(self, prefix):
         base, reads = self.inspect(prefix)
-        return self.invention.apply(prefix, base, combine(base, reads, ROUTED))
+        return self.invention.apply(prefix, base, combine(base, reads, self.routed))
 
     def generate(self, prompt, length, seed):
         rng = np.random.default_rng(seed)

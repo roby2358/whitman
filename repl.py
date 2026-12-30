@@ -5,15 +5,15 @@ os.environ["OPENBLAS_NUM_THREADS"] = "1"
 import numpy as np
 
 from compiler import MODEL, words
-from model import ROUTED, Model, combine
+from model import Model, combine
 
-HELP = "Enter a prompt, /inspect TEXT, /length 1..512, /seed N, /arch W, /help or /exit."
+HELP = "Enter a prompt, /inspect TEXT, /length 1..512, /seed N, /arch W, /event W, /help or /exit."
 
 
 def inspect(model, prompt):
     prefix = [model.index.get(w, 0) for w in prompt]
     base, reads = model.inspect(prefix)
-    routed = combine(base, reads, ROUTED)
+    routed = combine(base, reads, model.routed)
     final = model.predict(prefix)
     print("+", " ".join(model.terms[prefix]))
     for name, p in zip(
@@ -24,6 +24,7 @@ def inspect(model, prompt):
             "follow1",
             "direct2",
             "follow2",
+            "event",
             "routed",
             "output",
         ),
@@ -65,6 +66,17 @@ def chat(path):
                 if 0.0 <= w <= 2.0:
                     model.forward.arch_weight = w
                     print(f"+ Arch weight {w:g}")
+                else:
+                    print("+", HELP)
+            except ValueError:
+                print("+", HELP)
+        elif command == "/event":
+            try:
+                w = float(arg)
+                if np.isfinite(w) and 0.0 <= w <= 0.80:
+                    model.event_weight = w
+                    model.routed[-1] = w
+                    print(f"+ Event weight {w:g}")
                 else:
                     print("+", HELP)
             except ValueError:

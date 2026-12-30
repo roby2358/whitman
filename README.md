@@ -29,9 +29,9 @@ source. The REPL loads local `weights.npz`.
 Enter a prompt or try `/inspect the sea and the land and the` to see
 the five strongest words from each channel before sampling. Each prompt
 starts fresh with the current seed. Use `/seed 97`, `/length 48`,
-`/help` and `/exit`. Generation halves the weight of words in the last
-eight positions, then samples among the top 32. Evaluation uses the
-unmodified distribution.
+`/arch W`, `/event W`, `/help` and `/exit`. Generation halves the weight
+of words in the last eight positions, then samples among the top 32.
+Evaluation uses the unmodified distribution.
 
 ## A small example
 
@@ -110,9 +110,14 @@ One pointer shares the immediate forecast's query and key factors. It
 allocates 10% to earlier words by compatibility, recency and predecessor
 similarity. For the last two cues, direct reads vote for earlier
 successors (6% and 1%). Two dependent reads follow those successors
-once more (1% each). Unmatched mass returns to the forecast. The window
-covers 257 words. These routes are supplied. A repeated ID can mix
-unrelated occurrences. Learning when to follow a link remains open.
+once more (1% each). An optional sixth route (`event`, default
+`event_weight=0.0`, toggleable with `/event W`) performs a two-pass
+occurrence-preserving read in the 256-dim embedding space with a fixed
+zero-value sink and agreement-weighted participation
+($g = m \cdot \|r/m\|^2$), scaling Pointer by $(1-m)$ as a fallback.
+Unmatched mass returns to the forecast. The window covers 257 words.
+These routes are supplied. A repeated ID can mix unrelated occurrences
+in the type-level routes. Learning when to follow a link remains open.
 
 ### Invention
 
