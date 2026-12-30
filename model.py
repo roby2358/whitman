@@ -96,6 +96,7 @@ class ForwardProjection:
         burst_weight=0.18,
         chiral_weight=0.06,
         arch_weight=0.04,
+        causal_weight=0.10,
         copy_weight=0.50,
         content_idf=0.70,
         content_gate=0.60,
@@ -105,6 +106,7 @@ class ForwardProjection:
         self.burst_weight = burst_weight
         self.chiral_weight = chiral_weight
         self.arch_weight = arch_weight
+        self.causal_weight = causal_weight
         self.copy_weight = copy_weight
         self.content_gate = content_gate
         u = bank["proj_unit"].astype(np.float64)
@@ -115,6 +117,8 @@ class ForwardProjection:
         self.burst_map = (bank["burst_h"].astype(np.float64) @ u.T).astype("f")
         self.chiral_map = (bank["chiral_j"].astype(np.float64) @ u.T).astype("f")
         self.arch_map = u.T.astype("f")
+        self.causal_u = bank["causal_u"].astype(np.float64) if "causal_u" in bank else None
+        self.causal_v = bank["causal_v"].astype("f") if "causal_v" in bank else None
         self.g_burst = 1.0 - 2.0 ** (-1.0 / 8.0)
         self.g_chiral = 1.0 - 2.0 ** (-1.0 / 16.0)
 
@@ -154,6 +158,11 @@ class ForwardProjection:
         if self.arch_weight and len(known) >= 16:
             s_a = vecs[:16].mean(axis=0)
             total += self.arch_weight * self._zscore(s_a @ self.arch_map)
+        if self.causal_weight and self.causal_u is not None:
+            content_known = known[self.content_mask[known]]
+            if len(content_known):
+                s_k = self._ema(self.causal_u[content_known[-32:]], self.g_burst)
+                total += self.causal_weight * self._zscore(s_k @ self.causal_v.T)
         return total
 
     def copy_score(self, x, base_probs):

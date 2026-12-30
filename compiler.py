@@ -204,7 +204,53 @@ def forward_operators(rows, e, p, dim=64):
         c16 /= n16
     j_mat = 0.5 * (c16 - c16.T)
 
-    return u.astype("f"), idf.astype("f"), h_mat.astype("f"), j_mat.astype("f")
+    # Causal Cause->Consequence space (ex123m): rank-32 asymmetric SVD of
+    # non-repeating within-stream content-word transitions (lags 1..8).
+    n_vocab = len(p)
+    content = idf >= 0.70
+    content[0] = False
+    nc = np.zeros((n_vocab, n_vocab), dtype=np.float64)
+    for lag in range(1, 9):
+        w = 1.0 / np.sqrt(lag)
+        for row in rows:
+            if len(row) > lag:
+                a, b = row[:-lag], row[lag:]
+                valid = content[a] & content[b] & (a != b)
+                if valid.any():
+                    np.add.at(nc, (a[valid], b[valid]), w)
+    total_nc = float(nc.sum())
+    if total_nc > 0:
+        rs = nc.sum(axis=1, keepdims=True)
+        cs = nc.sum(axis=0, keepdims=True)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            pmi_c = np.log((nc * total_nc) / np.maximum(rs * cs, 1e-12))
+        ppmi_c = np.where(nc > 0, np.maximum(pmi_c, 0.0) * (nc / (nc + 2.0)), 0.0)
+        rng_c = np.random.default_rng(123)
+        k_c = min(48, n_vocab)
+        Y_c = ppmi_c @ rng_c.normal(size=(n_vocab, k_c))
+        for _ in range(2):
+            Y_c = ppmi_c @ (ppmi_c.T @ Y_c)
+        Q_c, _ = np.linalg.qr(Y_c)
+        Ub_c, s_c, Vt_c = np.linalg.svd(Q_c.T @ ppmi_c, full_matrices=False)
+        U_c = Q_c @ Ub_c
+        r_c = min(32, len(s_c))
+        sq_c = np.sqrt(np.maximum(s_c[:r_c], 0.0))
+        causal_u = U_c[:, :r_c] * sq_c[None, :]
+        causal_v = Vt_c[:r_c, :].T * sq_c[None, :]
+        causal_u[0] = 0.0
+        causal_v[0] = 0.0
+    else:
+        causal_u = np.zeros((n_vocab, 32), dtype=np.float64)
+        causal_v = np.zeros((n_vocab, 32), dtype=np.float64)
+
+    return (
+        u.astype("f"),
+        idf.astype("f"),
+        h_mat.astype("f"),
+        j_mat.astype("f"),
+        causal_u.astype("f"),
+        causal_v.astype("f"),
+    )
 
 
 def compile_rows(train, digest):
@@ -219,7 +265,7 @@ def compile_rows(train, digest):
     e, bands = embedding(rows, n)
     lag = [forecast(e, counts(rows, n, k), p) for k in range(1, 5)]
     pairs, triples = successor_tables(rows, n)
-    proj_unit, proj_idf, burst_h, chiral_j = forward_operators(rows, e, p)
+    proj_unit, proj_idf, burst_h, chiral_j, causal_u, causal_v = forward_operators(rows, e, p)
     bank = {
         "pairs": pairs,
         "triples": triples,
@@ -233,6 +279,8 @@ def compile_rows(train, digest):
         "proj_idf": proj_idf,
         "burst_h": burst_h,
         "chiral_j": chiral_j,
+        "causal_u": causal_u,
+        "causal_v": causal_v,
     }
     return bank
 
