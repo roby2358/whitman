@@ -119,6 +119,14 @@ class Contracts(unittest.TestCase):
         model.forward.arch_weight = 0.0
         s_off = model.forward.score(prefix)
         self.assertFalse(np.allclose(s_on, s_off))
+        # Exact-ID content carryover boosts prefix content words by copy_weight.
+        content_ids = np.flatnonzero(model.forward.content_mask)
+        cid = int(content_ids[0])
+        model.forward.copy_weight = 0.0
+        s_no_copy = model.forward.score(np.array([cid]))
+        model.forward.copy_weight = 0.50
+        s_copy = model.forward.score(np.array([cid]))
+        self.assertAlmostEqual(s_copy[cid] - s_no_copy[cid], 0.50, places=6)
 
 
 if __name__ == "__main__":

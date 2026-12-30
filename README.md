@@ -100,7 +100,11 @@ see completed streams during construction. At runtime only the prefix
 is available. Each matrix contributes rank-64 factors of centered,
 shrunk positive PMI. A joint projection gives 256 coordinates per word.
 Four forecasts use that shared space to predict the same destination
-from lags one through four. The association factors also guide invention.
+from lags one through four. Forward projection adds exact-intertwiner
+EMA heads (Burst $H_{1..12}$, Chiral $J_{16}$, and Arch on prefixes of
+at least 16 known words) plus exact-ID carryover (+0.50 logit) for
+prefix content words ($\mathrm{IDF} \ge 0.70$). The association factors
+also guide invention.
 
 One pointer shares the immediate forecast's query and key factors. It
 allocates 10% to earlier words by compatibility, recency and predecessor
@@ -136,11 +140,11 @@ preceding words.
 
 | Target | Count | Bits per word | Top 1 | Top 32 |
 |---|---:|---:|---:|---:|
-| All known | 7,627 | 7.6397 | 13.43% | 56.96% |
-| In window | 3,741 | 5.0193 | 25.50% | 86.13% |
-| Outside window | 3,886 | 10.1624 | 1.80% | 28.87% |
+| All known | 7,627 | 7.6275 | 13.20% | 57.36% |
+| In window | 3,741 | 4.9718 | 25.07% | 87.09% |
+| Outside window | 3,886 | 10.1840 | 1.78% | 28.74% |
 
-Given that the next word is absent, the conditional loss is 9.0732
+Given that the next word is absent, the conditional loss is 9.0502
 bits. These poems have informed model selection. Generated lines
 can repeat phrases and lose the subject. See [criteria](CRITERIA.md)
 for the separate question of whether a continuation preserves meaning.

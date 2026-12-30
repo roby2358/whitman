@@ -77,17 +77,28 @@ class Invention:
 
 
 class ForwardProjection:
-    """Exact-intertwiner EMA heads: Burst (H_1..12), Chiral (J_16), and gated Arch."""
+    """Exact-intertwiner EMA heads (Burst, Chiral, Arch) and exact-ID content carryover."""
 
-    def __init__(self, bank, burst_weight=0.18, chiral_weight=0.06, arch_weight=0.04):
+    def __init__(
+        self,
+        bank,
+        burst_weight=0.18,
+        chiral_weight=0.06,
+        arch_weight=0.04,
+        copy_weight=0.50,
+        content_idf=0.70,
+    ):
         if "burst_h" not in bank or "chiral_j" not in bank:
             raise SystemExit("Outdated checkpoint. Run just build again.")
         self.burst_weight = burst_weight
         self.chiral_weight = chiral_weight
         self.arch_weight = arch_weight
+        self.copy_weight = copy_weight
         u = bank["proj_unit"].astype(np.float64)
         idf = bank["proj_idf"].astype(np.float64)
         self.uw = u * idf[:, None]
+        self.content_mask = idf >= content_idf
+        self.content_mask[0] = False
         self.burst_map = (bank["burst_h"].astype(np.float64) @ u.T).astype("f")
         self.chiral_map = (bank["chiral_j"].astype(np.float64) @ u.T).astype("f")
         self.arch_map = u.T.astype("f")
@@ -130,6 +141,10 @@ class ForwardProjection:
         if self.arch_weight and len(known) >= 16:
             s_a = vecs[:16].mean(axis=0)
             total += self.arch_weight * self._zscore(s_a @ self.arch_map)
+        if self.copy_weight:
+            pref_content = np.unique(known[self.content_mask[known]])
+            if len(pref_content):
+                total[pref_content] += self.copy_weight
         return total
 
 

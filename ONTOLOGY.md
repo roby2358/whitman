@@ -2,7 +2,7 @@
 
 This is the implementation reference for the general processor we want to derive from a corpus. **[D]** marks a designer decision, **[D, unbuilt]** a decided capability still to build, **[P]** a proposal awaiting review and **[T]** a tunable quantity. A proposal describes a mechanism to investigate. It carries no claim that the mechanism works.
 
-**Implemented path.** [Whitman](README.md#how-whitman-works) uses whole words, two passes of evidence construction, a shared 256-D embedding, four lag forecasts, routed retrieval, forward-projection EMA heads (Burst, Chiral, and gated Arch), and an absent-word decoder. The broader contracts below describe the target processor. The generator has no general binding solver.
+**Implemented path.** [Whitman](README.md#how-whitman-works) uses whole words, two passes of evidence construction, a shared 256-D embedding, four lag forecasts, exact-intertwiner forward-projection EMA heads (Burst, Chiral, and Arch) with exact-ID prefix content carryover, routed retrieval, and an absent-word decoder. The broader contracts below describe the target processor. The generator has no general binding solver.
 
 ## §0 Purpose [D]
 
@@ -35,7 +35,7 @@ This is the implementation reference for the general processor we want to derive
 
 **Build once.** Split independent streams (reserving development and evaluation poems) → pool construction poems with grounding statements → freeze the 2,048-word vocabulary plus `<unk>` → pass-1 lag bands (1, 1–5, 6–16, 1–64) → pass-2 writers (frame, variation, distinction, association) → joint 256-D embedding → four rank-64 lag forecasts → sparse pair and triple successor tables → 64-D forward-projection operators (Burst $H_{1..12}$, Chiral $J_{16}$, IDF weights) → freeze `weights.npz`.
 
-**Repeat for every emitted ID.** Read the prefix (257-word window) → compute base forecast (prior + lags 1–4 + z-scored Burst/Chiral/Arch forward projection) → run pointer and two-step successor routes at lags 1 and 2 → combine base and routed reads → reallocate unseen-word mass (Invention) → apply client sampling policy (halve last 8 positions, top-32) → select one ID. Decode at the client boundary.
+**Repeat for every emitted ID.** Read the prefix (257-word window) → compute base forecast (prior + lags 1–4 + z-scored Burst/Chiral/Arch forward projection + exact-ID carryover for prefix content words with $\mathrm{IDF} \ge 0.70$) → run pointer and two-step successor routes at lags 1 and 2 → combine base and routed reads → reallocate unseen-word mass (Invention) → apply client sampling policy (halve last 8 positions, top-32) → select one ID. Decode at the client boundary.
 
 ## §1 Entities
 
