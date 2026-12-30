@@ -412,6 +412,11 @@ Add the prior once. With no available lag the forecast is the prior. The runtime
 
 A pointer distributes mass over earlier occurrences in the 257-word window using the immediate forecast's query/key compatibility, recency, and predecessor similarity. Aggregate repeated destinations by ID. For the last two cues, direct reads vote for earlier successors, and two dependent reads follow those successors once more.
 
+An optional sixth route (`event`, default `event_weight=0.0`, valid in $[0, 0.80]$) performs a two-pass occurrence-preserving read in unit-normalized 256-dim embedding space $E$:
+
+- **Pass 1 (`event_state`):** score completed known triples $1 \le i \le L-2$ by $c_i = E_{x_{L-2}}^\top E_{x_{i-1}} + E_{x_{L-1}}^\top E_{x_i}$ against a zero-value sink $s_0=32$ ($\beta=20$), yielding participation $m = \sum_i w_i$, state write $r = \sum_i w_i E_{x_{i+1}}$, and agreement $a = \min(1, \|r/m\|)$.
+- **Pass 2 (`event_decode`):** query unique known prefix IDs with $r/m$ ($\gamma=20$), weighting the event route by $g = m a^2$ and scaling Pointer by $(1-m)$ as a fallback. When `event_weight=0.0`, event compute is bypassed and Pointer keeps its full share.
+
 Let $r_1(z)$ be the first read's mass on key $z$, and $P_p(j\mid z)$ the distribution of eligible successors of $z$ in the visible prefix $p$ (all-zero for an unsupported key). The successor route is
 
 $$
@@ -777,7 +782,12 @@ The compiler receives construction streams. The generator sees frozen parameters
 | HEAD_RANK | 64 | Per-relation and per-lag factor rank |
 | FORECAST_LAGS | 1–4 | Aligned destination forecast lags |
 | WINDOW | 257 | Visible prefix positions for routing and invention |
-| ROUTED | 0.10, 0.06, 0.01, 0.01, 0.01 | Pointer, direct, and follow-up read weights |
+| ROUTED | 0.10, 0.06, 0.01, 0.01, 0.01, 0.20 | Pointer, direct, follow-up, and optional event read weights |
+| EVENT_WEIGHT | 0.0 | Default event-route weight (opt-in, valid in `[0.0, 0.80]`) |
+| EVENT_BETA | 20.0 | Event Pass 1 addressing temperature |
+| EVENT_SINK | 32.0 | Event Pass 1 zero-value sink logit |
+| EVENT_GAMMA | 20.0 | Event Pass 2 decoding temperature |
+| COPY_WEIGHT | 0.50 | Exact-ID content carryover logit boost ($\mathrm{IDF} \ge 0.70$) |
 | PROJ_DIM | 64 | Forward-projection subspace dimension |
 | EMA_WINDOW | 64 | Recent known tokens fed to Burst and Chiral EMAs |
 | BURST_HALF_LIFE | 8 | Burst EMA half-life in tokens |
