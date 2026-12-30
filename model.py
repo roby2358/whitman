@@ -96,6 +96,7 @@ class ForwardProjection:
         burst_weight=0.18,
         chiral_weight=0.06,
         arch_weight=0.04,
+        long_weight=0.0,
         causal_weight=0.10,
         copy_weight=0.50,
         content_idf=0.70,
@@ -106,17 +107,24 @@ class ForwardProjection:
         self.burst_weight = burst_weight
         self.chiral_weight = chiral_weight
         self.arch_weight = arch_weight
+        self.long_weight = long_weight
         self.causal_weight = causal_weight
         self.copy_weight = copy_weight
         self.content_gate = content_gate
         u = bank["proj_unit"].astype(np.float64)
         idf = bank["proj_idf"].astype(np.float64)
+        self.u = u
         self.uw = u * idf[:, None]
         self.content_mask = idf >= content_idf
         self.content_mask[0] = False
         self.burst_map = (bank["burst_h"].astype(np.float64) @ u.T).astype("f")
         self.chiral_map = (bank["chiral_j"].astype(np.float64) @ u.T).astype("f")
         self.arch_map = u.T.astype("f")
+        self.long_map = (
+            (bank["long_h"].astype(np.float64) @ u.T).astype("f")
+            if "long_h" in bank
+            else None
+        )
         self.causal_u = bank["causal_u"].astype(np.float64) if "causal_u" in bank else None
         self.causal_v = bank["causal_v"].astype("f") if "causal_v" in bank else None
         self.g_burst = 1.0 - 2.0 ** (-1.0 / 8.0)
@@ -158,6 +166,12 @@ class ForwardProjection:
         if self.arch_weight and len(known) >= 16:
             s_a = vecs[:16].mean(axis=0)
             total += self.arch_weight * self._zscore(s_a @ self.arch_map)
+        if self.long_weight and self.long_map is not None and len(known) > 8:
+            ctx_ids = known[-64:-8]
+            q_vec = self.u[known[-1]]
+            attn = _softmax(4.0 * (self.u[ctx_ids] @ q_vec))
+            s_l = attn @ self.uw[ctx_ids]
+            total += self.long_weight * self._zscore(s_l @ self.long_map)
         if self.causal_weight and self.causal_u is not None:
             content_known = known[self.content_mask[known]]
             if len(content_known):

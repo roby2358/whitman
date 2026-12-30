@@ -204,6 +204,26 @@ def forward_operators(rows, e, p, dim=64):
         c16 /= n16
     j_mat = 0.5 * (c16 - c16.T)
 
+    # Long-range associative operator L_9..64 (compiled head_1 from ex124).
+    long_h = np.zeros((dim, dim), dtype=np.float64)
+    l_total = 0.0
+    for lag in range(9, 65):
+        w = 1.0 / np.sqrt(lag)
+        c = np.zeros((dim, dim), dtype=np.float64)
+        n_pairs = 0
+        for row in rows:
+            if len(row) > lag:
+                a, b = row[:-lag], row[lag:]
+                valid = (a != 0) & (b != 0)
+                if valid.any():
+                    c += uw[a[valid]].T @ u[b[valid]]
+                    n_pairs += int(valid.sum())
+        if n_pairs:
+            long_h += w * (c / n_pairs)
+            l_total += w
+    if l_total > 0:
+        long_h /= l_total
+
     # Causal Cause->Consequence space (ex123m): rank-32 asymmetric SVD of
     # non-repeating within-stream content-word transitions (lags 1..8).
     n_vocab = len(p)
@@ -248,6 +268,7 @@ def forward_operators(rows, e, p, dim=64):
         idf.astype("f"),
         h_mat.astype("f"),
         j_mat.astype("f"),
+        long_h.astype("f"),
         causal_u.astype("f"),
         causal_v.astype("f"),
     )
@@ -265,7 +286,7 @@ def compile_rows(train, digest):
     e, bands = embedding(rows, n)
     lag = [forecast(e, counts(rows, n, k), p) for k in range(1, 5)]
     pairs, triples = successor_tables(rows, n)
-    proj_unit, proj_idf, burst_h, chiral_j, causal_u, causal_v = forward_operators(rows, e, p)
+    proj_unit, proj_idf, burst_h, chiral_j, long_h, causal_u, causal_v = forward_operators(rows, e, p)
     bank = {
         "pairs": pairs,
         "triples": triples,
@@ -279,6 +300,7 @@ def compile_rows(train, digest):
         "proj_idf": proj_idf,
         "burst_h": burst_h,
         "chiral_j": chiral_j,
+        "long_h": long_h,
         "causal_u": causal_u,
         "causal_v": causal_v,
     }
