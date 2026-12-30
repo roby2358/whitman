@@ -119,14 +119,19 @@ class Contracts(unittest.TestCase):
         model.forward.arch_weight = 0.0
         s_off = model.forward.score(prefix)
         self.assertFalse(np.allclose(s_on, s_off))
-        # Exact-ID content carryover boosts prefix content words by copy_weight.
+        # Permission-gated exact-ID content carryover (C_t >= 0.60).
         content_ids = np.flatnonzero(model.forward.content_mask)
-        cid = int(content_ids[0])
-        model.forward.copy_weight = 0.0
-        s_no_copy = model.forward.score(np.array([cid]))
+        func_ids = np.flatnonzero(~model.forward.content_mask)
+        cid, fid = int(content_ids[0]), int(func_ids[1])
+        p_content = np.zeros(len(model.terms), dtype=np.float64)
+        p_content[cid] = 1.0
+        p_func = np.zeros(len(model.terms), dtype=np.float64)
+        p_func[fid] = 1.0
         model.forward.copy_weight = 0.50
-        s_copy = model.forward.score(np.array([cid]))
-        self.assertAlmostEqual(s_copy[cid] - s_no_copy[cid], 0.50, places=6)
+        s_open = model.forward.copy_score(np.array([cid]), p_content)
+        s_closed = model.forward.copy_score(np.array([cid]), p_func)
+        self.assertAlmostEqual(s_open[cid], 0.50, places=6)
+        self.assertEqual(float(np.sum(s_closed)), 0.0)
 
     def test_event_read(self):
         with np.load(MODEL) as bank:

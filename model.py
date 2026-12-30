@@ -98,6 +98,7 @@ class ForwardProjection:
         arch_weight=0.04,
         copy_weight=0.50,
         content_idf=0.70,
+        content_gate=0.60,
     ):
         if "burst_h" not in bank or "chiral_j" not in bank:
             raise SystemExit("Outdated checkpoint. Run just build again.")
@@ -105,6 +106,7 @@ class ForwardProjection:
         self.chiral_weight = chiral_weight
         self.arch_weight = arch_weight
         self.copy_weight = copy_weight
+        self.content_gate = content_gate
         u = bank["proj_unit"].astype(np.float64)
         idf = bank["proj_idf"].astype(np.float64)
         self.uw = u * idf[:, None]
@@ -152,10 +154,23 @@ class ForwardProjection:
         if self.arch_weight and len(known) >= 16:
             s_a = vecs[:16].mean(axis=0)
             total += self.arch_weight * self._zscore(s_a @ self.arch_map)
-        if self.copy_weight:
-            pref_content = np.unique(known[self.content_mask[known]])
-            if len(pref_content):
-                total[pref_content] += self.copy_weight
+        return total
+
+    def copy_score(self, x, base_probs):
+        """Predictive-state permission-gated exact-ID prefix content carryover (ex117h)."""
+        if not self.copy_weight:
+            return 0.0
+        known = x[x != 0]
+        if not len(known):
+            return 0.0
+        c_t = float(base_probs[self.content_mask].sum())
+        if c_t < self.content_gate:
+            return 0.0
+        pref_content = np.unique(known[self.content_mask[known]])
+        if not len(pref_content):
+            return 0.0
+        total = np.zeros(self.burst_map.shape[1], dtype=np.float64)
+        total[pref_content] = self.copy_weight
         return total
 
 
@@ -234,6 +249,9 @@ class Model:
         for k, token in enumerate(x[::-1][:4]):
             score += self.lags[k][token] / (k + 1)
         score += self.forward.score(x)
+        pre_probs = np.exp(score - score.max())
+        pre_probs /= pre_probs.sum()
+        score += self.forward.copy_score(x, pre_probs)
         base = np.exp(score - score.max())
         ptr = self.pointer(x)
         if self.event_weight > 0.0:

@@ -35,7 +35,7 @@ This is the implementation reference for the general processor we want to derive
 
 **Build once.** Split independent streams (reserving development and evaluation poems) → pool construction poems with grounding statements → freeze the 2,048-word vocabulary plus `<unk>` → pass-1 lag bands (1, 1–5, 6–16, 1–64) → pass-2 writers (frame, variation, distinction, association) → joint 256-D embedding → four rank-64 lag forecasts → sparse pair and triple successor tables → 64-D forward-projection operators (Burst $H_{1..12}$, Chiral $J_{16}$, IDF weights) → freeze `weights.npz`.
 
-**Repeat for every emitted ID.** Read the prefix (257-word window) → compute base forecast (prior + lags 1–4 + z-scored Burst/Chiral/Arch forward projection + exact-ID carryover for prefix content words with $\mathrm{IDF} \ge 0.70$) → run pointer and two-step successor routes at lags 1 and 2 → combine base and routed reads → reallocate unseen-word mass (Invention) → apply client sampling policy (halve last 8 positions, top-32) → select one ID. Decode at the client boundary.
+**Repeat for every emitted ID.** Read the prefix (257-word window) → compute base forecast (prior + lags 1–4 + z-scored Burst/Chiral/Arch forward projection) → apply predictive-state permission-gated exact-ID carryover ($C_t = \sum_{w \in \mathcal{C}} P_{\mathrm{base}}(w \mid H_t) \ge 0.60$, prefix content words with $\mathrm{IDF} \ge 0.70$) → run pointer and two-step successor routes at lags 1 and 2 → combine base and routed reads → reallocate unseen-word mass (Invention) → apply client sampling policy (halve last 8 positions, top-32) → select one ID. Decode at the client boundary.
 
 ## §1 Entities
 
