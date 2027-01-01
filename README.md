@@ -117,11 +117,14 @@ descent:
   keyed by the compiled identity codes. Its 320-dimensional readout is
   fitted in closed form via ridge regression directly to Layer 0's
   prediction residuals.
-- **Layer 2 (Nonlinear prototype transition bank):**
+- **Layer 2 (Nonlinear prototype transition bank + 3-token memory bank):**
   Selects 256 unit situation prototypes from Layer 1 states via
   farthest-point sampling, expands each state with softmax prototype
   activations, and fits a 576-dimensional closed-form ridge readout to
-  Layer 1's prediction residuals.
+  Layer 1's prediction residuals. Alongside it, a separate compiled
+  3-token context → next-token key–value memory bank keyed by
+  concatenated identity codes supplies sharp local-context retrieval
+  without blurring the semantic embedding space.
 
 The association factors also guide invention.
 

@@ -14,6 +14,10 @@ EVENT_EPS = 1e-12
 RHO_FAST = 0.75
 RHO_SLOW = 0.98
 PROTO_BETA = 6.0
+MEM_ID_DIM = 32
+MEM_BETA = 18.0
+MEM_MIN_SIM = 0.75
+MEM_TOP_SLOTS = 32
 
 
 def _softmax(logits):
@@ -201,11 +205,12 @@ class ForwardProjection:
 
 
 class DeepResidualStack:
-    """Compiled Layer 1 (multiscale state EMA + Projected-Delta matrix) and Layer 2 (nonlinear bank)."""
+    """Compiled Layer 1 (multiscale state EMA + Projected-Delta matrix) and Layer 2 (nonlinear bank + 3-token memory)."""
 
-    def __init__(self, bank, layer1_weight=1.0, layer2_weight=1.0):
+    def __init__(self, bank, layer1_weight=1.0, layer2_weight=1.0, mem_weight=0.35):
         self.layer1_weight = float(layer1_weight)
         self.layer2_weight = float(layer2_weight)
+        self.mem_weight = float(mem_weight)
         self.uw = (
             bank["proj_unit"].astype(np.float64)
             * bank["proj_idf"].astype(np.float64)[:, None]
@@ -219,6 +224,47 @@ class DeepResidualStack:
         self.w1 = bank["layer1_w"].astype(np.float64)
         self.proto = bank["layer2_proto"].astype(np.float64)
         self.w2 = bank["layer2_w"].astype(np.float64)
+
+        if "mem_keys" in bank and len(bank["mem_keys"]):
+            sub = self.codes[:, :MEM_ID_DIM]
+            self.mem_code = (sub / np.linalg.norm(sub, axis=1, keepdims=True).clip(1e-12)).astype("f")
+            self.mem_code[0] = 0.0
+            self.mem_keys = bank["mem_keys"].astype("f")
+            self.mem_val_ids = bank["mem_val_ids"]
+            self.mem_val_probs = bank["mem_val_probs"].astype(np.float64)
+            self.mem_support = bank["mem_support"].astype(np.float64)
+        else:
+            self.mem_keys = None
+
+    def memory_score(self, x):
+        """Query the separate 3-token context -> next-token key-value memory bank."""
+        if not self.mem_weight or self.mem_keys is None or len(x) < 3:
+            return 0.0
+        a, b, c = int(x[-3]), int(x[-2]), int(x[-1])
+        if not (a and b and c):
+            return 0.0
+        q = np.concatenate([self.mem_code[a], self.mem_code[b], self.mem_code[c]]) / np.sqrt(3.0)
+        sims = self.mem_keys @ q
+        k = min(MEM_TOP_SLOTS, len(sims))
+        top_idx = np.argpartition(sims, -k)[-k:]
+        top_sims = sims[top_idx]
+        keep = top_sims >= MEM_MIN_SIM
+        if not np.any(keep):
+            return 0.0
+        idx = top_idx[keep]
+        s = top_sims[keep].astype(np.float64)
+        w = _softmax(MEM_BETA * s) * (self.mem_support[idx] / (self.mem_support[idx] + 4.0))
+        w_sum = float(w.sum())
+        if w_sum <= 1e-12:
+            return 0.0
+        w /= w_sum
+        p_mem = np.zeros(self.w1.shape[1], dtype=np.float64)
+        ids = self.mem_val_ids[idx]
+        probs = self.mem_val_probs[idx] * w[:, None]
+        np.add.at(p_mem, ids, probs)
+        p_mem[0] = 0.0
+        strength = float(s.max())
+        return self.mem_weight * strength * np.log1p(16.0 * p_mem)
 
     def state(self, x):
         """Compute Layer-1 multiscale EMA + Projected-Delta state over the prefix."""
@@ -253,6 +299,7 @@ class DeepResidualStack:
             proto_act = _softmax(PROTO_BETA * (self.proto @ h1_unit))
             h2 = np.concatenate([h1_unit, proto_act])
             total += self.layer2_weight * (h2 @ self.w2)
+        total += self.memory_score(x)
         total[0] = 0.0
         return total
 

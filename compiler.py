@@ -22,6 +22,9 @@ RHO_SLOW = 0.98
 N_PROTOTYPES = 256
 PROTO_BETA = 6.0
 RESIDUAL_SAMPLES = 16000
+MEM_ID_DIM = 32
+MEM_MIN_COUNT = 2
+MEM_TOP_K = 8
 
 
 def words(text):
@@ -442,6 +445,65 @@ def compile_deep_layers(
     return w1.astype("f"), prototypes.astype("f"), w2.astype("f")
 
 
+def compile_memory_bank(rows, id_codes, min_count=MEM_MIN_COUNT, top_k=MEM_TOP_K):
+    """Compile a separate 3-token context -> next-token key-value memory bank."""
+    from collections import Counter
+
+    ctx_counts = {}
+    for row in rows:
+        if len(row) < 4:
+            continue
+        for i in range(len(row) - 3):
+            a, b, c, d = int(row[i]), int(row[i + 1]), int(row[i + 2]), int(row[i + 3])
+            if a and b and c and d:
+                bucket = ctx_counts.get((a, b, c))
+                if bucket is None:
+                    ctx_counts[(a, b, c)] = Counter({d: 1})
+                else:
+                    bucket[d] += 1
+
+    # Unit-normalize the first MEM_ID_DIM coordinates of the identity codes.
+    sub = id_codes[:, :MEM_ID_DIM].astype(np.float64)
+    sub = sub / np.linalg.norm(sub, axis=1, keepdims=True).clip(1e-12)
+    sub[0] = 0.0
+
+    keys = []
+    val_ids = []
+    val_probs = []
+    supports = []
+    inv_root3 = 1.0 / np.sqrt(3.0)
+
+    for (a, b, c), counter in ctx_counts.items():
+        total = sum(counter.values())
+        if total < min_count:
+            continue
+        key = np.concatenate([sub[a], sub[b], sub[c]]) * inv_root3
+        top = counter.most_common(top_k)
+        ids = np.zeros(top_k, dtype=np.int16)
+        probs = np.zeros(top_k, dtype=np.float32)
+        for j, (tok, cnt) in enumerate(top):
+            ids[j] = tok
+            probs[j] = cnt / total
+        keys.append(key)
+        val_ids.append(ids)
+        val_probs.append(probs)
+        supports.append(float(total))
+
+    if not keys:
+        return (
+            np.zeros((0, 3 * MEM_ID_DIM), dtype="f"),
+            np.zeros((0, top_k), dtype=np.int16),
+            np.zeros((0, top_k), dtype="f"),
+            np.zeros((0,), dtype="f"),
+        )
+    return (
+        np.asarray(keys, dtype="f"),
+        np.asarray(val_ids, dtype=np.int16),
+        np.asarray(val_probs, dtype="f"),
+        np.asarray(supports, dtype="f"),
+    )
+
+
 def corpus_digest(path, statements):
     extra = ("\n".join(statements) + "\n").encode()
     return hashlib.sha256(path.read_bytes() + extra).hexdigest()
@@ -465,9 +527,12 @@ def compile_rows(train_words, digest):
     )
     id_codes = compile_identity_codes(rows, n)
 
-    # Layers 1 & 2: stage-wise closed-form residual compilation.
+    # Layers 1 & 2: stage-wise closed-form residual compilation + 3-token memory bank.
     layer1_w, layer2_proto, layer2_w = compile_deep_layers(
         rows, p, e, lag, proj_unit, proj_idf, id_codes
+    )
+    mem_keys, mem_val_ids, mem_val_probs, mem_support = compile_memory_bank(
+        rows, id_codes
     )
 
     return {
@@ -491,6 +556,10 @@ def compile_rows(train_words, digest):
         "layer1_w": layer1_w,
         "layer2_proto": layer2_proto,
         "layer2_w": layer2_w,
+        "mem_keys": mem_keys,
+        "mem_val_ids": mem_val_ids,
+        "mem_val_probs": mem_val_probs,
+        "mem_support": mem_support,
     }
 
 
