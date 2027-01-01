@@ -18,6 +18,8 @@ MEM_ID_DIM = 32
 MEM_BETA = 18.0
 MEM_MIN_SIM = 0.75
 MEM_TOP_SLOTS = 32
+CHAIN_TAU = 0.25
+CHAIN_WEIGHT = 0.80
 
 
 def _softmax(logits):
@@ -207,15 +209,25 @@ class ForwardProjection:
 class DeepResidualStack:
     """Compiled Layer 1 (multiscale state EMA + Projected-Delta matrix) and Layer 2 (nonlinear bank + 3-token memory)."""
 
-    def __init__(self, bank, layer1_weight=1.0, layer2_weight=1.0, mem_weight=0.35):
+    def __init__(
+        self,
+        bank,
+        layer1_weight=1.0,
+        layer2_weight=1.0,
+        mem_weight=0.35,
+        chain_weight=CHAIN_WEIGHT,
+    ):
         self.layer1_weight = float(layer1_weight)
         self.layer2_weight = float(layer2_weight)
         self.mem_weight = float(mem_weight)
+        self.chain_weight = float(chain_weight)
         self.uw = (
             bank["proj_unit"].astype(np.float64)
             * bank["proj_idf"].astype(np.float64)[:, None]
         )
         self.codes = bank["id_codes"].astype(np.float64)
+        self.content_mask = bank["proj_idf"].astype(np.float64) >= 0.70
+        self.content_mask[0] = False
         id_dim = self.codes.shape[1]
         val_proj = bank["proj_unit"].astype(np.float64)[:, :id_dim]
         val_proj = val_proj / np.linalg.norm(val_proj, axis=1, keepdims=True).clip(1e-12)
@@ -299,6 +311,42 @@ class DeepResidualStack:
                 h2 = np.concatenate([h1_unit, proto_act])
                 total += self.layer2_weight * (h2 @ self.w2)
         total += self.memory_score(x)
+        total[0] = 0.0
+        return total
+
+    def chain_score(self, x, base_probs, content_gate=0.60):
+        """Permission-gated 2-hop live Projected-Delta associative decode via codebook similarity."""
+        if not self.chain_weight:
+            return 0.0
+        c_t = float(base_probs[self.content_mask].sum())
+        if c_t < content_gate:
+            return 0.0
+        known = x[x != 0]
+        if len(known) < 2:
+            return 0.0
+        ck = known[self.content_mask[known]][-64:]
+        if len(ck) < 2:
+            return 0.0
+        dim = self.codes.shape[1]
+        mat = np.zeros((dim, dim), dtype=np.float64)
+        for u_id, v_id in zip(ck[:-1], ck[1:]):
+            if u_id != v_id:
+                k_u = self.codes[u_id]
+                v_v = self.codes[v_id]
+                proj = float(v_v @ (mat @ k_u))
+                mat += 0.75 * np.outer(v_v - proj * v_v, k_u)
+        uniq_c = np.unique(ck)
+        sub_codes = self.codes[uniq_c]
+        total = np.zeros(self.w1.shape[1], dtype=np.float64)
+        q = self.codes[ck[-1]]
+        for hop_w in (self.chain_weight, 0.5 * self.chain_weight):
+            r = mat @ q
+            nrm = float(np.linalg.norm(r))
+            if nrm <= 1e-6:
+                break
+            sims = sub_codes @ r
+            total[uniq_c] += hop_w * np.maximum(0.0, sims - CHAIN_TAU)
+            q = r / nrm
         total[0] = 0.0
         return total
 
@@ -398,6 +446,8 @@ class Model:
         pre_probs = np.exp(score - score.max())
         pre_probs /= pre_probs.sum()
         score += self.forward.copy_score(x, pre_probs)
+        if self.deep is not None:
+            score += self.deep.chain_score(x, pre_probs, self.forward.content_gate)
         base = np.exp(score - score.max())
         ptr = self.pointer(x)
         if self.event_weight > 0.0:

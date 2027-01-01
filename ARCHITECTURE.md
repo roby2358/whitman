@@ -14,6 +14,7 @@ executed deterministically at runtime.
 | `writer.py` | Five-token history indexing and four offline evidence writers (`Frame`, `Variation`, `Distinction`, `Association`). |
 | `compiler.py` | Full offline compilation pipeline producing `weights.npz` (Layer 0, Layer 1, Layer 2, successor tables, and 3-token memory bank). |
 | `model.py` | Runtime inference (`Model`, `ForwardProjection`, `DeepResidualStack`, `Invention`, prefix routing, and sampling). |
+| `analogy.py` | Zero-gradient cross-world `D4` relational intertwining (`zero_anchor_init`, `solve_intertwiner`, `project_operator`) in `64 × 64` identity-code matrix space. |
 | `evaluate.py` | Held-out evaluation on the 38 reserved poems (bits/token, Top-1, Top-32, and conditional bits per absent token). |
 | `repl.py` | Interactive prompt, `/inspect` channel breakdown, and runtime weight toggles (`/arch`, `/event`, `/length`, `/seed`). |
 
@@ -115,10 +116,13 @@ Given a prefix (truncated to the last `WINDOW = 257` tokens):
      taking top-`32` slots with cosine similarity $\ge 0.75$, weighting by
      $\mathrm{softmax}(18.0 \cdot s) \cdot \frac{n}{n + 4}$, and adding
      $0.35 \cdot s_{\max} \cdot \log(1 + 16\, p_{\text{mem}})$.
-3. **Permission-gated content carryover:** Computes pre-copy probabilities
-   $P_{\text{pre}}$; if total content-token probability mass
-   $\sum_{w \in \mathcal{C}} P_{\text{pre}}(w) \ge 0.60$, adds `+0.50` logit
-   to unique content tokens present in the prefix.
+3. **Permission-gated content carryover & 2-hop live associative decode:**
+   Computes pre-copy probabilities $P_{\text{pre}}$; if total content-token
+   probability mass $\sum_{w \in \mathcal{C}} P_{\text{pre}}(w) \ge 0.60$,
+   adds `+0.50` logit to unique content tokens present in the prefix and
+   adds a 2-hop live Projected-Delta associative read (`chain_score`)
+   decoded directly via codebook similarity ($r^{(k)} \cdot C^\top$,
+   threshold $\tau = 0.25$, weights `0.80` and `0.40`).
 4. **Prefix routing (`combine`):** Blends the softmax `base` distribution
    with prefix-only routes: Pointer (`10%`), direct/follow-up successor
    routes at lag 1 (`6%`, `1%`) and lag 2 (`1%`, `1%`), and an optional
