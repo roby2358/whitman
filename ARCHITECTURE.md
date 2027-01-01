@@ -10,7 +10,7 @@ executed deterministically at runtime.
 | File | Role |
 |---|---|
 | `bpe.py` | Deterministic 2,047-token BPE + `<unk>` codec (`2,048` tokens total) preserving capitalization, punctuation, and line breaks. |
-| `grounding.py` | Generates `7,081` deterministic grounding statements in memory. |
+| `grounding.py` | Generates `7,081` deterministic grounding statements in memory and groups them by subject noun into `2,361` triples (`A, b, and c.`). |
 | `writer.py` | Five-token history indexing and four offline evidence writers (`Frame`, `Variation`, `Distinction`, `Association`). |
 | `compiler.py` | Full offline compilation pipeline producing `weights.npz` (Layer 0, Layer 1, Layer 2, successor tables, and 3-token memory bank). |
 | `model.py` | Runtime inference (`Model`, `ForwardProjection`, `DeepResidualStack`, `Invention`, prefix routing, and sampling). |
@@ -23,9 +23,9 @@ executed deterministically at runtime.
 - **Corpus split:** `compiler.py` parses indented verse poems separated by
   unindented titles, shuffles them with seed `97`, reserves 10% (`38` poems)
   for held-out evaluation and 10% (`38` poems) for development, and pools
-  the remaining `307` construction poems with `7,081` grounding statements.
-  Each poem or statement is an independent stream; no transitions cross
-  stream boundaries.
+  the remaining `307` construction poems with `2,361` subject-grouped
+  grounding triples (`A, b, and c.`). Each poem or triple is an independent
+  stream; no transitions cross stream boundaries.
 - **Pretokenization:** Splits text into words (keeping internal apostrophes),
   punctuation runs, and newlines (`⏎`), prefixing word-initial spaces with `▁`.
 - **Vocabulary (`V = 2,048`):** Index `0` is `<unk>`. Base characters are
@@ -116,13 +116,16 @@ Given a prefix (truncated to the last `WINDOW = 257` tokens):
      taking top-`32` slots with cosine similarity $\ge 0.75$, weighting by
      $\mathrm{softmax}(18.0 \cdot s) \cdot \frac{n}{n + 4}$, and adding
      $0.35 \cdot s_{\max} \cdot \log(1 + 16\, p_{\text{mem}})$.
-3. **Permission-gated content carryover & 2-hop live associative decode:**
+3. **Permission-gated content carryover & 3-head live associative decode:**
    Computes pre-copy probabilities $P_{\text{pre}}$; if total content-token
    probability mass $\sum_{w \in \mathcal{C}} P_{\text{pre}}(w) \ge 0.60$,
    adds `+0.50` logit to unique content tokens present in the prefix and
-   adds a 2-hop live Projected-Delta associative read (`chain_score`)
-   decoded directly via codebook similarity ($r^{(k)} \cdot C^\top$,
-   threshold $\tau = 0.25$, weights `0.80` and `0.40`).
+   adds three specialized live Projected-Delta associative heads
+   (`chain_score`), all decoded via codebook similarity ($r^{(h)} \cdot C^\top$,
+   $\tau = 0.25$):
+   - **Head 1 (Fast local directed):** last 24 content tokens, $\beta = 0.85$, 1-hop.
+   - **Head 2 (Long-range poem chainer):** full 257-token window, $\beta = 0.45$, 2-hop.
+   - **Head 3 (Bidirectional + skip-1):** last 64 content tokens, symmetric `u ↔ v` ($\beta = 0.50$) and skip-1 `u → w` ($\beta = 0.35$).
 4. **Prefix routing (`combine`):** Blends the softmax `base` distribution
    with prefix-only routes: Pointer (`10%`), direct/follow-up successor
    routes at lag 1 (`6%`, `1%`) and lag 2 (`1%`, `1%`), and an optional

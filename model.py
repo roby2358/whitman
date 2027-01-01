@@ -315,7 +315,7 @@ class DeepResidualStack:
         return total
 
     def chain_score(self, x, base_probs, content_gate=0.60):
-        """Permission-gated 2-hop live Projected-Delta associative decode via codebook similarity."""
+        """Permission-gated 3-head live Projected-Delta associative decode via codebook similarity."""
         if not self.chain_weight:
             return 0.0
         c_t = float(base_probs[self.content_mask].sum())
@@ -324,29 +324,68 @@ class DeepResidualStack:
         known = x[x != 0]
         if len(known) < 2:
             return 0.0
-        ck = known[self.content_mask[known]][-64:]
-        if len(ck) < 2:
+        ck_all = known[self.content_mask[known]]
+        if len(ck_all) < 2:
             return 0.0
+
         dim = self.codes.shape[1]
-        mat = np.zeros((dim, dim), dtype=np.float64)
-        for u_id, v_id in zip(ck[:-1], ck[1:]):
+        codes = self.codes
+
+        def _pdelta(mat, u_id, v_id, beta):
+            k_u = codes[u_id]
+            v_v = codes[v_id]
+            proj = float(v_v @ (mat @ k_u))
+            mat += beta * np.outer(v_v - proj * v_v, k_u)
+
+        # Head 1: Fast local directed chain (last 24 content tokens, beta=0.85).
+        m_local = np.zeros((dim, dim), dtype=np.float64)
+        ck_loc = ck_all[-24:]
+        for u_id, v_id in zip(ck_loc[:-1], ck_loc[1:]):
             if u_id != v_id:
-                k_u = self.codes[u_id]
-                v_v = self.codes[v_id]
-                proj = float(v_v @ (mat @ k_u))
-                mat += 0.75 * np.outer(v_v - proj * v_v, k_u)
-        uniq_c = np.unique(ck)
-        sub_codes = self.codes[uniq_c]
+                _pdelta(m_local, u_id, v_id, 0.85)
+
+        # Head 2: Long-range poem chainer (full window, beta=0.45, 2-hop).
+        m_long = np.zeros((dim, dim), dtype=np.float64)
+        for u_id, v_id in zip(ck_all[:-1], ck_all[1:]):
+            if u_id != v_id:
+                _pdelta(m_long, u_id, v_id, 0.45)
+
+        # Head 3: Bidirectional + skip-1 thematic head (last 64 content tokens, beta=0.50).
+        m_bidir = np.zeros((dim, dim), dtype=np.float64)
+        ck_bi = ck_all[-64:]
+        for u_id, v_id in zip(ck_bi[:-1], ck_bi[1:]):
+            if u_id != v_id:
+                _pdelta(m_bidir, u_id, v_id, 0.50)
+                _pdelta(m_bidir, v_id, u_id, 0.50)
+        for u_id, w_id in zip(ck_bi[:-2], ck_bi[2:]):
+            if u_id != w_id:
+                _pdelta(m_bidir, u_id, w_id, 0.35)
+
+        uniq_c = np.unique(ck_all)
+        sub_codes = codes[uniq_c]
         total = np.zeros(self.w1.shape[1], dtype=np.float64)
-        q = self.codes[ck[-1]]
-        for hop_w in (self.chain_weight, 0.5 * self.chain_weight):
-            r = mat @ q
+        q0 = codes[ck_all[-1]]
+
+        # Decode Head 1 (1-hop local).
+        r_loc = m_local @ q0
+        if float(np.linalg.norm(r_loc)) > 1e-6:
+            total[uniq_c] += (0.50 * self.chain_weight) * np.maximum(0.0, (sub_codes @ r_loc) - CHAIN_TAU)
+
+        # Decode Head 2 (1-hop + 2-hop long-range).
+        q = q0
+        for hop_w in (0.35 * self.chain_weight, 0.175 * self.chain_weight):
+            r = m_long @ q
             nrm = float(np.linalg.norm(r))
             if nrm <= 1e-6:
                 break
-            sims = sub_codes @ r
-            total[uniq_c] += hop_w * np.maximum(0.0, sims - CHAIN_TAU)
+            total[uniq_c] += hop_w * np.maximum(0.0, (sub_codes @ r) - CHAIN_TAU)
             q = r / nrm
+
+        # Decode Head 3 (bidirectional + skip-1).
+        r_bi = m_bidir @ q0
+        if float(np.linalg.norm(r_bi)) > 1e-6:
+            total[uniq_c] += (0.35 * self.chain_weight) * np.maximum(0.0, (sub_codes @ r_bi) - CHAIN_TAU)
+
         total[0] = 0.0
         return total
 
