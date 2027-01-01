@@ -241,6 +241,53 @@ def rewrite(kind, raw):
     return TEMPLATES[kind].format(**fields, where=WHERE[fields["n"]])
 
 
+def _lowercase_clause(sentence):
+    s = sentence.rstrip(".")
+    if s.startswith("I ") or s == "I":
+        return s
+    return s[0].lower() + s[1:]
+
+
+def generate_triples():
+    """Group unique grounding statements by subject noun into triples: A, b, and c."""
+    seen = set()
+    by_subject = {}
+    size = 0
+    for kind, raw in raw_groups():
+        sentence = rewrite(kind, raw)
+        if sentence in seen:
+            continue
+        seen.add(sentence)
+        fields = dict(zip(FIELDS[kind], raw.split(), strict=True))
+        subj = fields["n"]
+        by_subject.setdefault(subj, []).append(sentence)
+        size += len(sentence.split())
+        if size >= 50000:
+            break
+
+    leftovers = []
+    for subj in by_subject:
+        group = by_subject[subj]
+        i = 0
+        while i + 3 <= len(group):
+            a, b, c = group[i], group[i + 1], group[i + 2]
+            yield f"{a.rstrip('.')}, {_lowercase_clause(b)}, and {_lowercase_clause(c)}."
+            i += 3
+        leftovers.extend(group[i:])
+
+    i = 0
+    while i + 3 <= len(leftovers):
+        a, b, c = leftovers[i], leftovers[i + 1], leftovers[i + 2]
+        yield f"{a.rstrip('.')}, {_lowercase_clause(b)}, and {_lowercase_clause(c)}."
+        i += 3
+    if i < len(leftovers):
+        tail = leftovers[i:]
+        if len(tail) == 2:
+            yield f"{tail[0].rstrip('.')}, and {_lowercase_clause(tail[1])}."
+        else:
+            yield tail[0]
+
+
 def generate():
     """Yield the same unique statements in construction order on every build."""
     seen = set()

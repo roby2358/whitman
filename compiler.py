@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from bpe import BPECodec, VOCAB_SIZE, normalize, train_bpe
-from grounding import generate
+from grounding import generate_triples
 from writer import association, local_tables, reference
 
 MODEL = Path(__file__).with_name("weights.npz")
@@ -566,7 +566,7 @@ def compile_rows(train_words, digest):
 def build(path):
     train, test = split(path)
     train = train[len(test) :]  # Reserve development poems as well.
-    statements = list(generate())
+    statements = list(generate_triples())
     streams = train + statements
     bank = compile_rows(streams, corpus_digest(path, statements))
     np.savez(MODEL, **bank)

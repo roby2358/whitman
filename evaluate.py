@@ -6,13 +6,13 @@ from pathlib import Path
 import numpy as np
 
 from compiler import MODEL, corpus_digest, encode, split
-from grounding import generate
+from grounding import generate_triples
 from model import Model, cases
 
 
 def evaluate(path):
     with np.load(MODEL) as bank:
-        if bank["digest"] != corpus_digest(path, generate()):
+        if bank["digest"] != corpus_digest(path, generate_triples()):
             raise ValueError("Corpus changed. Run just build again.")
         model = Model(bank)
         merges = bank["merges"] if "merges" in bank else None
