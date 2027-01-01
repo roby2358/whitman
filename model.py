@@ -1,6 +1,8 @@
-"""Vocabulary forecasts and prefix-only reads."""
+"""Three-layer pure-calculated language model with prefix-only routing."""
 
 import numpy as np
+
+from bpe import BPECodec
 
 WINDOW = 257
 # Pointer, direct and follow-up at the latest cue, at the previous cue, then event read.
@@ -9,6 +11,9 @@ EVENT_BETA = 20.0
 EVENT_SINK = 32.0
 EVENT_GAMMA = 20.0
 EVENT_EPS = 1e-12
+RHO_FAST = 0.75
+RHO_SLOW = 0.98
+PROTO_BETA = 6.0
 
 
 def _softmax(logits):
@@ -38,7 +43,7 @@ def combine(base, reads, weights):
 
 
 class Invention:
-    """Reallocate only the routed probability reserved for unseen words."""
+    """Reallocate only the routed probability reserved for unseen tokens."""
 
     def __init__(self, bank):
         if "association" not in bank:
@@ -52,7 +57,6 @@ class Invention:
                 self.pairs.setdefault(a, {})[b] = n
         for a, b, c, n in bank["triples"]:
             self.triples.setdefault((a, b), {})[c] = n
-        # The final pair of band factors addresses lags 1–64.
         width = bank["lag"].shape[-1]
         q, k = np.split(bank["embedding"] @ bank["association"], 2, axis=1)
         self.topic = (q @ k.T / np.sqrt(width)).astype("f")
@@ -69,14 +73,14 @@ class Invention:
         lift = self.topic[context].mean(0) if len(context) else 0
         long = base**0.6 * np.exp(lift)
         local = self.prior.copy()
-        for word, count in self.pairs.get(x[-1], {}).items():
-            local[word] += count
+        for tok, count in self.pairs.get(x[-1], {}).items():
+            local[tok] += count
         local[seen] = long[seen] = 0
         unseen = 0.5 * (local / local.sum() + long / long.sum())
 
         suffix = np.zeros_like(base)
-        for word, count in self.triples.get(tuple(x[-2:]), {}).items():
-            suffix[word] = count
+        for tok, count in self.triples.get(tuple(x[-2:]), {}).items():
+            suffix[tok] = count
         suffix[seen] = 0
         support = suffix.sum()
         if support:
@@ -88,7 +92,7 @@ class Invention:
 
 
 class ForwardProjection:
-    """Exact-intertwiner EMA heads (Burst, Chiral, Arch) and exact-ID content carryover."""
+    """Layer-0 EMA forward-projection heads (Burst, Chiral, Arch, Causal) and content carryover."""
 
     def __init__(
         self,
@@ -135,7 +139,6 @@ class ForwardProjection:
         n = len(vecs)
         if n == 1:
             return vecs[0]
-        # Exact intertwiner weights: oldest gets (1-g)^(n-1), newest gets g.
         pows = (1.0 - g) ** np.arange(n - 1, -1, -1, dtype=np.float64)
         w = pows * g
         w[0] = pows[0]
@@ -180,7 +183,7 @@ class ForwardProjection:
         return total
 
     def copy_score(self, x, base_probs):
-        """Predictive-state permission-gated exact-ID prefix content carryover (ex117h)."""
+        """Permission-gated exact-ID prefix content carryover."""
         if not self.copy_weight:
             return 0.0
         known = x[x != 0]
@@ -197,12 +200,71 @@ class ForwardProjection:
         return total
 
 
+class DeepResidualStack:
+    """Compiled Layer 1 (multiscale state EMA + Projected-Delta matrix) and Layer 2 (nonlinear bank)."""
+
+    def __init__(self, bank, layer1_weight=1.0, layer2_weight=1.0):
+        self.layer1_weight = float(layer1_weight)
+        self.layer2_weight = float(layer2_weight)
+        self.uw = (
+            bank["proj_unit"].astype(np.float64)
+            * bank["proj_idf"].astype(np.float64)[:, None]
+        )
+        self.codes = bank["id_codes"].astype(np.float64)
+        id_dim = self.codes.shape[1]
+        val_proj = bank["proj_unit"].astype(np.float64)[:, :id_dim]
+        val_proj = val_proj / np.linalg.norm(val_proj, axis=1, keepdims=True).clip(1e-12)
+        val_proj[0] = 0.0
+        self.val_proj = val_proj
+        self.w1 = bank["layer1_w"].astype(np.float64)
+        self.proto = bank["layer2_proto"].astype(np.float64)
+        self.w2 = bank["layer2_w"].astype(np.float64)
+
+    def state(self, x):
+        """Compute Layer-1 multiscale EMA + Projected-Delta state over the prefix."""
+        proj_dim = self.uw.shape[1]
+        id_dim = self.codes.shape[1]
+        s_fast = np.zeros(proj_dim, dtype=np.float64)
+        s_slow = np.zeros(proj_dim, dtype=np.float64)
+        mat = np.zeros((id_dim, id_dim), dtype=np.float64)
+        known = x[x != 0]
+        if not len(known):
+            return np.zeros(2 * proj_dim + id_dim, dtype=np.float64)
+        for tok in known[-64:]:
+            vec = self.uw[tok]
+            s_fast = RHO_FAST * s_fast + (1.0 - RHO_FAST) * vec
+            s_slow = RHO_SLOW * s_slow + (1.0 - RHO_SLOW) * vec
+            k_t = self.codes[tok]
+            v_t = self.val_proj[tok]
+            proj = float(v_t @ (mat @ k_t))
+            mat += 0.5 * np.outer(v_t - proj * v_t, k_t)
+        m_read = mat @ self.codes[known[-1]]
+        return np.concatenate([s_fast, s_slow, m_read])
+
+    def score(self, x):
+        if not self.layer1_weight and not self.layer2_weight:
+            return 0.0
+        h1 = self.state(x)
+        total = np.zeros(self.w1.shape[1], dtype=np.float64)
+        if self.layer1_weight:
+            total += self.layer1_weight * (h1 @ self.w1)
+        if self.layer2_weight:
+            h1_unit = h1 / max(float(np.linalg.norm(h1)), 1e-12)
+            proto_act = _softmax(PROTO_BETA * (self.proto @ h1_unit))
+            h2 = np.concatenate([h1_unit, proto_act])
+            total += self.layer2_weight * (h2 @ self.w2)
+        total[0] = 0.0
+        return total
+
+
 class Model:
-    def __init__(self, bank, event_weight=0.0):
+    def __init__(self, bank, event_weight=0.0, layer1_weight=1.0, layer2_weight=1.0):
         if not np.isfinite(event_weight) or not (0.0 <= event_weight <= 0.80):
             raise ValueError("event_weight must be finite and in [0.0, 0.80]")
         self.terms = bank["terms"]
-        self.index = dict(zip(self.terms, range(len(self.terms))))
+        merges = bank["merges"] if "merges" in bank else np.zeros((0, 2), dtype=str)
+        self.codec = BPECodec(self.terms, merges)
+        self.index = self.codec.index
         self.logp = np.log(bank["prior"])
         self.logp[0] = -np.inf
         qk = bank["embedding"] @ bank["lag"]
@@ -216,7 +278,20 @@ class Model:
         self.routed = ROUTED.copy()
         self.routed[-1] = self.event_weight
         self.forward = ForwardProjection(bank)
+        self.deep = (
+            DeepResidualStack(bank, layer1_weight=layer1_weight, layer2_weight=layer2_weight)
+            if "layer1_w" in bank
+            else None
+        )
         self.invention = Invention(bank)
+
+    def encode(self, text_or_words):
+        if isinstance(text_or_words, str):
+            return self.codec.encode_text(text_or_words)
+        return self.codec.encode_words(text_or_words)
+
+    def decode(self, ids):
+        return self.codec.decode(ids)
 
     def event_state(self, x):
         """Pass 1: two-token cosine occurrence read writing (r, m, a)."""
@@ -269,9 +344,11 @@ class Model:
     def inspect(self, prefix):
         x = np.asarray(prefix[-WINDOW:], dtype=int)
         score = self.logp.copy()
-        for k, token in enumerate(x[::-1][:4]):
+        for k, token in enumerate(x[::-1][: len(self.lags)]):
             score += self.lags[k][token] / (k + 1)
         score += self.forward.score(x)
+        if self.deep is not None:
+            score += self.deep.score(x)
         pre_probs = np.exp(score - score.max())
         pre_probs /= pre_probs.sum()
         score += self.forward.copy_score(x, pre_probs)
@@ -295,14 +372,14 @@ class Model:
 
     def generate(self, prompt, length, seed):
         rng = np.random.default_rng(seed)
-        ids = [self.index.get(w, 0) for w in prompt]
+        ids = list(self.encode(prompt))
+        start = len(ids)
         for _ in range(length):
             p = self.predict(ids)
-            # Sampling policy only. Keep repeated words possible.
             p[ids[-8:]] *= 0.5
             top = np.argsort(-p, kind="stable")[:32]
-            ids.append(rng.choice(top, p=p[top] / p[top].sum()))
-        return " ".join(self.terms[ids[len(prompt) :]])
+            ids.append(int(rng.choice(top, p=p[top] / p[top].sum())))
+        return self.decode(ids[start:])
 
 
 def cases(rows):

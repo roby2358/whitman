@@ -1,4 +1,4 @@
 /length 24
-i remember the sea
-/inspect the sea and the land and the
+I remember the sea
+/inspect The sea and the land and the
 /exit

@@ -3,9 +3,10 @@
 **How few operations does a transformer need to carry meaning forward?**
 
 Whitman is a research project about discovering reusable operations in a
-stream of tokens and compiling them into a transformer. We use Walt
-Whitman’s verse as a working corpus. Whitman uses the 2,048 most frequent whole words in the
-combined corpus. The attention operations see ordered IDs.
+stream of tokens and compiling them into a transformer with zero gradient
+descent. We use Walt Whitman’s verse as a working corpus. Whitman uses
+2,047 deterministic BPE tokens plus `<unk>` (2,048 tokens total) compiled
+from the combined corpus. The attention operations see ordered token IDs.
 
 ## Run Whitman
 
@@ -97,14 +98,32 @@ Eight neighbors supply enough support for the local estimates.
 
 [Relevance](RELEVANCE.md) explains the shift test. The writers can
 see completed streams during construction. At runtime only the prefix
-is available. Each matrix contributes rank-64 factors of centered,
-shrunk positive PMI. A joint projection gives 256 coordinates per word.
-Four forecasts use that shared space to predict the same destination
-from lags one through four. Forward projection adds exact-intertwiner
-EMA heads (Burst $H_{1..12}$, Chiral $J_{16}$, and Arch on prefixes of
-at least 16 known words) plus exact-ID carryover (+0.50 logit) for
-prefix content words ($\mathrm{IDF} \ge 0.70$). The association factors
-also guide invention.
+is available. Whitman compiles three wide layers with zero gradient
+descent:
+
+- **Layer 0 (Static semantic, directional, and identity operators):**
+  Each writer matrix contributes rank-128 factors of centered, shrunk
+  positive PMI into a shared 512-dimensional token embedding. Six
+  directional forecasts predict the next token from lags 1 through 6.
+  Forward projection adds 128-dimensional EMA heads (Burst $H_{1..12}$,
+  Chiral $J_{16}$, Arch on prefixes of at least 16 known tokens, and
+  rank-64 asymmetric Cause→Consequence transitions) plus permission-gated
+  exact-ID content carryover (+0.50 logit when content probability mass
+  $\ge 0.60$). A 64-dimensional lexical identity codebook is compiled
+  by minimizing quadratic co-occurrence interference across streams.
+- **Layer 1 (Parallel multiscale state EMA + Projected-Delta matrix):**
+  Combines fast ($\rho_f=0.75$) and slow ($\rho_s=0.98$) 128-dimensional
+  state EMAs with a 64-dimensional Projected-Delta associative matrix
+  keyed by the compiled identity codes. Its 320-dimensional readout is
+  fitted in closed form via ridge regression directly to Layer 0's
+  prediction residuals.
+- **Layer 2 (Nonlinear prototype transition bank):**
+  Selects 256 unit situation prototypes from Layer 1 states via
+  farthest-point sampling, expands each state with softmax prototype
+  activations, and fits a 576-dimensional closed-form ridge readout to
+  Layer 1's prediction residuals.
+
+The association factors also guide invention.
 
 One pointer shares the immediate forecast's query and key factors. It
 allocates 10% to earlier words by compatibility, recency and predecessor

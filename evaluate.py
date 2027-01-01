@@ -1,4 +1,4 @@
-"""Score known next words after the same prefixes in each condition."""
+"""Score known next tokens after the same prefixes in each condition."""
 
 import sys
 from pathlib import Path
@@ -15,8 +15,9 @@ def evaluate(path):
         if bank["digest"] != corpus_digest(path, generate()):
             raise ValueError("Corpus changed. Run just build again.")
         model = Model(bank)
+        merges = bank["merges"] if "merges" in bank else None
     _, held = split(path)
-    rows = encode(held, model.terms)
+    rows = encode(held, model.terms, merges)
     totals = np.zeros((3, 4))
     n = np.zeros(3, dtype=int)
     for prefix, target in cases(rows):
@@ -40,7 +41,7 @@ def evaluate(path):
             loss, top1, top32, conditional = total / count
             print(f"{label:14} {count:5} {loss:7.4f} {top1:7.2%} {top32:7.2%}")
     if n[2]:
-        print(f"Conditional bits per absent word: {conditional:.4f}")
+        print(f"Conditional bits per absent token: {conditional:.4f}")
 
 
 if __name__ == "__main__":

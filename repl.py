@@ -10,12 +10,12 @@ from model import Model, combine
 HELP = "Enter a prompt, /inspect TEXT, /length 1..512, /seed N, /arch W, /event W, /help or /exit."
 
 
-def inspect(model, prompt):
-    prefix = [model.index.get(w, 0) for w in prompt]
+def inspect(model, prompt_words):
+    prefix = model.encode(prompt_words)
     base, reads = model.inspect(prefix)
     routed = combine(base, reads, model.routed)
     final = model.predict(prefix)
-    print("+", " ".join(model.terms[prefix]))
+    print("+", model.decode(prefix))
     for name, p in zip(
         (
             "forecast",
@@ -81,13 +81,12 @@ def chat(path):
                     print("+", HELP)
             except ValueError:
                 print("+", HELP)
-        elif command == "/inspect" and words(arg):
-            inspect(model, words(arg))
-        elif line.startswith("/") or not words(line):
+        elif command == "/inspect" and arg.strip():
+            inspect(model, arg.strip())
+        elif line.startswith("/") or not line:
             print("+", HELP)
         else:
-            prompt = words(line)
-            print("+", " ".join(prompt), model.generate(prompt, length, seed))
+            print("+", line, model.generate(line, length, seed))
 
 
 if __name__ == "__main__":
