@@ -13,7 +13,7 @@ EVENT_GAMMA = 20.0
 EVENT_EPS = 1e-12
 RHO_FAST = 0.75
 RHO_SLOW = 0.98
-PROTO_BETA = 6.0
+PROTO_BETA = 24.0
 MEM_ID_DIM = 32
 MEM_BETA = 18.0
 MEM_MIN_SIM = 0.75
@@ -288,17 +288,16 @@ class DeepResidualStack:
         return np.concatenate([s_fast, s_slow, m_read])
 
     def score(self, x):
-        if not self.layer1_weight and not self.layer2_weight:
-            return 0.0
-        h1 = self.state(x)
         total = np.zeros(self.w1.shape[1], dtype=np.float64)
-        if self.layer1_weight:
-            total += self.layer1_weight * (h1 @ self.w1)
-        if self.layer2_weight:
-            h1_unit = h1 / max(float(np.linalg.norm(h1)), 1e-12)
-            proto_act = _softmax(PROTO_BETA * (self.proto @ h1_unit))
-            h2 = np.concatenate([h1_unit, proto_act])
-            total += self.layer2_weight * (h2 @ self.w2)
+        if self.layer1_weight or self.layer2_weight:
+            h1 = self.state(x)
+            if self.layer1_weight:
+                total += self.layer1_weight * (h1 @ self.w1)
+            if self.layer2_weight:
+                h1_unit = h1 / max(float(np.linalg.norm(h1)), 1e-12)
+                proto_act = _softmax(PROTO_BETA * (self.proto @ h1_unit))
+                h2 = np.concatenate([h1_unit, proto_act])
+                total += self.layer2_weight * (h2 @ self.w2)
         total += self.memory_score(x)
         total[0] = 0.0
         return total
