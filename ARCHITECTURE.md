@@ -14,6 +14,7 @@ executed deterministically at runtime.
 | `writer.py` | Five-token history indexing and four offline evidence writers (`Frame`, `Variation`, `Distinction`, `Association`). |
 | `compiler.py` | Full offline compilation pipeline producing `weights.npz` (Layer 0, Layer 1, Layer 2, successor tables, and 3-token memory bank). |
 | `model.py` | Runtime inference (`Model`, `ForwardProjection`, `DeepResidualStack`, `Invention`, prefix routing, and sampling). |
+| `permission.py` | Zero-gradient emission permission (`EmissionPermission`): likelihood-ratio 2/3/4-gram suffix backoff (`w=0.20`) and BPE lexical subword-completion trie gate (`w=2.0`). |
 | `analogy.py` | Zero-gradient cross-world `D4` relational intertwining (`zero_anchor_init`, `solve_intertwiner`, `project_operator`) and burstiness-bootstrapped `RelationalExtractor` (prefix-only contextual endpoint eligibility $E_{\text{ctx}}$, autonomous entity/bridge discovery, and raw-text → typed `64 × 64` `{M^(r)}` parsing). |
 | `evaluate.py` | Held-out evaluation on the 38 reserved poems (bits/token, Top-1, Top-32, and conditional bits per absent token). |
 | `repl.py` | Interactive prompt, `/inspect` channel breakdown, and runtime weight toggles (`/arch`, `/event`, `/length`, `/seed`). |

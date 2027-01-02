@@ -8,6 +8,7 @@ import numpy as np
 
 from bpe import BPECodec, VOCAB_SIZE, normalize, train_bpe
 from grounding import generate_triples
+from permission import compile_permission
 from writer import association, local_tables, reference
 
 MODEL = Path(__file__).with_name("weights.npz")
@@ -534,6 +535,7 @@ def compile_rows(train_words, digest):
     mem_keys, mem_val_ids, mem_val_probs, mem_support = compile_memory_bank(
         rows, id_codes
     )
+    perm = compile_permission(rows, terms)
 
     return {
         "pairs": pairs,
@@ -560,6 +562,7 @@ def compile_rows(train_words, digest):
         "mem_val_ids": mem_val_ids,
         "mem_val_probs": mem_val_probs,
         "mem_support": mem_support,
+        **perm,
     }
 
 

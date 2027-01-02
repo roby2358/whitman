@@ -3,6 +3,7 @@
 import numpy as np
 
 from bpe import BPECodec
+from permission import EmissionPermission
 
 WINDOW = 257
 # Pointer, direct and follow-up at the latest cue, at the previous cue, then event read.
@@ -417,6 +418,9 @@ class Model:
             else None
         )
         self.invention = Invention(bank)
+        self.permission = (
+            EmissionPermission(bank) if "perm_trie_edges" in bank else None
+        )
 
     def encode(self, text_or_words):
         if isinstance(text_or_words, str):
@@ -487,6 +491,8 @@ class Model:
         score += self.forward.copy_score(x, pre_probs)
         if self.deep is not None:
             score += self.deep.chain_score(x, pre_probs, self.forward.content_gate)
+        if self.permission is not None:
+            score += self.permission.score(x)
         base = np.exp(score - score.max())
         ptr = self.pointer(x)
         if self.event_weight > 0.0:
