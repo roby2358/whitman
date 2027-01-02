@@ -7,7 +7,9 @@ from pathlib import Path
 import numpy as np
 
 from bpe import BPECodec, VOCAB_SIZE, normalize, train_bpe
+from ccg import compile_ccg
 from grounding import generate_triples
+from newton import compile_newton_residual
 from permission import compile_permission
 from writer import association, local_tables, reference
 
@@ -536,6 +538,7 @@ def compile_rows(train_words, digest):
         rows, id_codes
     )
     perm = compile_permission(rows, terms)
+    ccg = compile_ccg(train_words, terms)
 
     return {
         "pairs": pairs,
@@ -563,15 +566,18 @@ def compile_rows(train_words, digest):
         "mem_val_probs": mem_val_probs,
         "mem_support": mem_support,
         **perm,
+        **ccg,
     }
 
 
 def build(path):
     train, test = split(path)
+    dev = train[: len(test)]
     train = train[len(test) :]  # Reserve development poems as well.
     statements = list(generate_triples())
     streams = train + statements
     bank = compile_rows(streams, corpus_digest(path, statements))
+    bank.update(compile_newton_residual(bank, dev))
     np.savez(MODEL, **bank)
     print(
         len(train),

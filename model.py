@@ -3,6 +3,8 @@
 import numpy as np
 
 from bpe import BPECodec
+from ccg import SoftCCG
+from newton import NewtonResidual
 from permission import EmissionPermission
 
 WINDOW = 257
@@ -421,6 +423,8 @@ class Model:
         self.permission = (
             EmissionPermission(bank) if "perm_trie_edges" in bank else None
         )
+        self.ccg = SoftCCG(bank) if "ccg_tok_probs" in bank else None
+        self.newton = NewtonResidual(bank) if "newton_u" in bank else None
 
     def encode(self, text_or_words):
         if isinstance(text_or_words, str):
@@ -494,6 +498,9 @@ class Model:
         if self.permission is not None:
             score += self.permission.score(x)
         base = np.exp(score - score.max())
+        base /= base.sum()
+        if self.newton is not None:
+            base = self.newton.apply(x, base)
         ptr = self.pointer(x)
         if self.event_weight > 0.0:
             r, m, a = self.event_state(x)
@@ -505,21 +512,38 @@ class Model:
         reads = np.array(
             [ptr, *routes(x, 1, len(score)), *routes(x, 2, len(score)), ev]
         )
-        return base / base.sum(), reads
+        return base, reads
 
     def predict(self, prefix):
         base, reads = self.inspect(prefix)
         return self.invention.apply(prefix, base, combine(base, reads, self.routed))
 
-    def generate(self, prompt, length, seed):
+    def parse_ccg(self, text_or_ids):
+        """Parse input text or token IDs with the compiled K-beam soft CCG."""
+        if self.ccg is None:
+            return [], ()
+        ids = self.encode(text_or_ids) if isinstance(text_or_ids, str) else text_or_ids
+        beam = self.ccg.parse_ids(ids, self.terms)
+        triples = beam[0][2] if beam else ()
+        return beam, triples
+
+    def generate(self, prompt, length, seed, ccg_weight=1.5):
         rng = np.random.default_rng(seed)
         ids = list(self.encode(prompt))
         start = len(ids)
+        beam = self.ccg.parse_ids(ids, self.terms) if self.ccg is not None else None
         for _ in range(length):
             p = self.predict(ids)
+            if beam is not None and ccg_weight > 0.0:
+                bias = self.ccg.logit_bias(beam, weight=ccg_weight)
+                p = p * np.exp(bias - bias.max())
+                p /= p.sum()
             p[ids[-8:]] *= 0.5
             top = np.argsort(-p, kind="stable")[:32]
-            ids.append(int(rng.choice(top, p=p[top] / p[top].sum())))
+            nxt = int(rng.choice(top, p=p[top] / p[top].sum()))
+            ids.append(nxt)
+            if beam is not None:
+                beam = self.ccg.step_beam(beam, nxt, str(self.terms[nxt]))
         return self.decode(ids[start:])
 
 

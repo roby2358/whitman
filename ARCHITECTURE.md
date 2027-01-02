@@ -15,6 +15,7 @@ executed deterministically at runtime.
 | `compiler.py` | Full offline compilation pipeline producing `weights.npz` (Layer 0, Layer 1, Layer 2, successor tables, and 3-token memory bank). |
 | `model.py` | Runtime inference (`Model`, `ForwardProjection`, `DeepResidualStack`, `Invention`, prefix routing, and sampling). |
 | `permission.py` | Zero-gradient emission permission (`EmissionPermission`): likelihood-ratio 2/3/4-gram suffix backoff (`w=0.20`) and BPE lexical subword-completion trie gate (`w=2.0`). |
+| `ccg.py` | Zero-gradient 4-category soft CCG (`SoftCCG`): compiles soft token-category probabilities `(V, 5)` over `(N, M, T, V, PUNCT)` from document burstiness and directional slots; runs `K=6` beam parsing on input (`parse_ccg`) and soft next-category logit biasing (`w=1.5`) on output (`generate`). |
 | `analogy.py` | Zero-gradient cross-world `D4` relational intertwining (`zero_anchor_init`, `solve_intertwiner`, `project_operator`) and burstiness-bootstrapped `RelationalExtractor` (prefix-only contextual endpoint eligibility $E_{\text{ctx}}$, autonomous entity/bridge discovery, and raw-text → typed `64 × 64` `{M^(r)}` parsing). |
 | `evaluate.py` | Held-out evaluation on the 38 reserved poems (bits/token, Top-1, Top-32, and conditional bits per absent token). |
 | `repl.py` | Interactive prompt, `/inspect` channel breakdown, and runtime weight toggles (`/arch`, `/event`, `/length`, `/seed`). |
@@ -117,6 +118,15 @@ Given a prefix (truncated to the last `WINDOW = 257` tokens):
      taking top-`32` slots with cosine similarity $\ge 0.75$, weighting by
      $\mathrm{softmax}(18.0 \cdot s) \cdot \frac{n}{n + 4}$, and adding
      $0.35 \cdot s_{\max} \cdot \log(1 + 16\, p_{\text{mem}})$.
+3. **One-step per-token Newton residual (`newton.py`, `NewtonResidual`):**
+   - Compiled in closed form on the reserved development split via
+     covariance-aware rank-`32` SVD of $G(C + \lambda I)^{-1}$ over
+     $[u_t;\; q_t;\; l_t]$ (32-token uniform context mean, predictive
+     expectation $\mathrm{RMSNorm}(E^\top p_{\text{base}})$, and latest
+     token embedding) using per-token diagonal Newton residuals
+     $(y_{t,v} - p_{t,v}) / (p_{t,v}(1 - p_{t,v}) + 0.05)$.
+   - Applied as a low-rank signed logit correction to `base` before
+     prefix routing and unseen reallocation.
 3. **Permission-gated content carryover & 3-head live associative decode:**
    Computes pre-copy probabilities $P_{\text{pre}}$; if total content-token
    probability mass $\sum_{w \in \mathcal{C}} P_{\text{pre}}(w) \ge 0.60$,
